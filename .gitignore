@@ -1,0 +1,15 @@
+.dart_tool/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+*.iml
+.idea/
+android/.gradle/
+android/local.properties
+ios/Pods/
+.env
+.env.*
+!*.env.example
+*.log
