@@ -1,47 +1,46 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:async';
 
-void main() => runApp(const PraniDoctorPartnerApp());
+import 'package:material_ui/material_ui.dart';
+import 'package:telemed_mobile/telemed_mobile.dart';
+
+import 'features/auth/partner_onboarding.dart';
+import 'core/network/partner_api.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await PartnerRuntimeConfig.initialize();
+  runApp(const PraniDoctorPartnerApp());
+  unawaited(TelemedPush.initialize('com.pranidoctor.partner'));
+}
 
 class PraniDoctorPartnerApp extends StatelessWidget {
   const PraniDoctorPartnerApp({super.key});
 
-  static const _forest = Color(0xFF14532D);
-  static const _gold = Color(0xFFC9A227);
-  static const _orange = Color(0xFFE8711A);
+  ThemeData theme(Brightness brightness) {
+    final scheme = ColorScheme.fromSeed(
+      seedColor: const Color(0xff14532d),
+      brightness: brightness,
+    );
+    return ThemeData(
+      useMaterial3: true,
+      colorScheme: scheme,
+      fontFamily: 'NotoSansBengali',
+      inputDecorationTheme: const InputDecorationTheme(
+        border: OutlineInputBorder(),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(minimumSize: const Size(48, 52)),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'Prani Doctor Partner',
-        theme: ThemeData(
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: _forest,
-            primary: _forest,
-            secondary: _gold,
-            tertiary: _orange,
-            surface: Colors.white,
-          ),
-          useMaterial3: true,
-        ),
-        home: const _FoundationScreen(),
-      );
+    debugShowCheckedModeBanner: false,
+    title: 'Prani Doctor Partner',
+    theme: theme(Brightness.light),
+    darkTheme: theme(Brightness.dark),
+    home: const PartnerOnboarding(),
+  );
 }
 
-class _FoundationScreen extends StatelessWidget {
-  const _FoundationScreen();
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Prani Doctor Partner')),
-        body: const Center(
-          child: Padding(
-            padding: EdgeInsets.all(24),
-            child: Text(
-              'পার্টনার সেবা ব্যবস্থাপনা\n\n'
-              'নতুন অ্যাপ ভিত্তি প্রস্তুত। অনুমোদিত সেশন ও যাচাইকৃত '
-              'সার্ভার সক্ষমতা ছাড়া কোনো পার্টনার কাজ সক্রিয় নয়।',
-              textAlign: TextAlign.center,
-            ),
-          ),
-        ),
-      );
-}

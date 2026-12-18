@@ -28,9 +28,16 @@ environment:
 # the latest version available on pub.dev. To see which dependencies have newer
 # versions available, run `flutter pub outdated`.
 dependencies:
+  telemed_mobile:
+    path: ../packages/telemed_mobile
   flutter:
     sdk: flutter
   material_ui: ^1.14.0
+  flutter_secure_storage: 9.2.4
+  file_picker: ^10.3.0
+  image_picker: ^1.2.4
+  google_mlkit_face_detection: ^1.0.3
+  livekit_client: ^2.15.0
 
 dev_dependencies:
   flutter_test:
@@ -53,6 +60,15 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+  assets:
+    - assets/brand/app_icons/
+    - assets/brand/logos/
+    - assets/brand/illustrations/
+    - assets/images/animals/
+  fonts:
+    - family: NotoSansBengali
+      fonts:
+        - asset: assets/fonts/NotoSansBengali.ttf
 
   # To add assets to your application, add an assets section, like this:
   # assets:

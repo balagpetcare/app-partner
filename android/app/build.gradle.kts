@@ -1,7 +1,32 @@
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.NetworkInterface
+import org.gradle.api.provider.ValueSource
+import org.gradle.api.provider.ValueSourceParameters
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// Gradle tracks this value when reusing its configuration cache.
+abstract class PartnerLanAddress : ValueSource<String, ValueSourceParameters.None> {
+    override fun obtain(): String = try {
+        val routed = DatagramSocket().use { socket ->
+            socket.connect(InetAddress.getByName("192.0.2.1"), 80)
+            socket.localAddress
+        }
+        val excluded = Regex("ndis|rndis|usb|tether|hyper-v|virtual|vethernet|wsl|bluetooth|vpn|tailscale|zerotier|tap|tun", RegexOption.IGNORE_CASE)
+        val candidates = NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback && !it.isVirtual && !excluded.containsMatchIn(it.displayName) }
+            .flatMap { it.inetAddresses.toList() }
+            .filter { it is Inet4Address && it.isSiteLocalAddress }
+        (candidates.firstOrNull { it == routed } ?: candidates.firstOrNull())?.hostAddress ?: ""
+    } catch (_: Exception) {
+        ""
+    }
 }
 
 android {
@@ -9,7 +34,12 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
+    buildFeatures {
+        resValues = true
+    }
+
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
@@ -30,12 +60,19 @@ android {
     }
 
     buildTypes {
+        debug {
+            resValue("string", "partner_dev_host", providers.of(PartnerLanAddress::class.java) {}.get())
+        }
         release {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+}
+
+dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }
 
 kotlin {

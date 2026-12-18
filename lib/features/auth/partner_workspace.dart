@@ -1,0 +1,1963 @@
+import 'package:file_picker/file_picker.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/network/partner_api.dart';
+import 'partner_area_picker.dart';
+import 'doctor_service_base.dart';
+import 'doctor_approval_forms.dart';
+import 'pet_application_status.dart';
+import 'photo_review.dart';
+import 'professional_profile_overview.dart';
+
+class PartnerWorkspace extends StatefulWidget {
+  const PartnerWorkspace({
+    super.key,
+    required this.api,
+    required this.english,
+    required this.role,
+    required this.openDocuments,
+    this.section = 'setup',
+  });
+  final PartnerApi api;
+  final bool english;
+  final String role;
+  final VoidCallback openDocuments;
+  final String section;
+  @override
+  State<PartnerWorkspace> createState() => _PartnerWorkspaceState();
+}
+
+class _PartnerWorkspaceState extends State<PartnerWorkspace> {
+  Json profile = {}, area = {}, services = {}, availability = {}, petTrack = {};
+  List<Json> petAnimals = [];
+  Json emergencyView = {};
+  bool loading = true, busy = false;
+  String categoryFilter = 'ALL', animalFilter = 'ALL';
+  String catalogQuery = '', offeringQuery = '';
+  String? error;
+  String t(String bn, String en) => widget.english ? en : bn;
+  String get servicePath =>
+      widget.role == 'HEALTH_WORKER' ? '/health-worker/services' : '/services';
+  Future<Json> get(String path) =>
+      widget.api.request('GET', '/api/mobile/partner$path');
+  Future<Json> put(String path, Json body) =>
+      widget.api.request('PUT', '/api/mobile/partner$path', body: body);
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    if (mounted) {
+      setState(() {
+        loading = true;
+        error = null;
+      });
+    }
+    try {
+      if (widget.section == 'profile' ||
+          widget.section.startsWith('profile_')) {
+        final result = await get('/public-profile');
+        if (mounted) setState(() => profile = result);
+        return;
+      }
+      final results = await Future.wait([
+        get('/public-profile'),
+        get('/area'),
+        get(servicePath),
+        get('/availability'),
+        if (widget.role == 'DOCTOR' &&
+            (showServices || widget.section == 'approvals'))
+          get('/doctor/pet-track'),
+        if (widget.role == 'DOCTOR' &&
+            (showServices || widget.section == 'approvals'))
+          get('/doctor/emergency-review'),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        emergencyView = results.length > 5 ? results[5] : {};
+        profile = results[0];
+        area = results[1];
+        services = results[2];
+        availability = results[3];
+        petTrack = results.length > 4
+            ? (results[4]['track'] as Map?)?.cast<String, dynamic>() ?? {}
+            : {};
+        petAnimals = results.length > 4
+            ? (results[4]['animals'] as List? ?? [])
+                  .whereType<Map>()
+                  .map((a) => Map<String, dynamic>.from(a))
+                  .toList()
+            : [];
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => error = e is ApiFailure
+              ? e.message
+              : t('তথ্য আনা যায়নি।', 'Could not load data.'),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> save(Future<void> Function() action) async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await action();
+      await load();
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => error = e is ApiFailure
+              ? e.message
+              : t('সংরক্ষণ করা যায়নি।', 'Could not save.'),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<Map<String, String>?> edit(
+    String title,
+    Map<String, String> labels,
+    Map<String, String> initial,
+  ) async {
+    final values = Map<String, String>.from(initial);
+    return Navigator.of(context).push<Map<String, String>>(
+      MaterialPageRoute(
+        builder: (context) => Scaffold(
+          appBar: AppBar(title: Text(title)),
+          body: SafeArea(
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: ListView(
+                  padding: const EdgeInsets.all(20),
+                  children: [
+                    for (final entry in labels.entries)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: TextFormField(
+                          initialValue: values[entry.key],
+                          decoration: InputDecoration(labelText: entry.value),
+                          maxLines:
+                              entry.key == 'bio' || entry.key == 'description'
+                              ? 3
+                              : 1,
+                          onChanged: (v) => values[entry.key] = v.trim(),
+                        ),
+                      ),
+                    const SizedBox(height: 12),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(context, values),
+                      child: Text(t('সংরক্ষণ', 'Save')),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> editProfile() async {
+    final values = await edit(
+      t('প্রোফাইল', 'Profile'),
+      {
+        'displayName': t('প্রদর্শিত নাম', 'Display name'),
+        'bio': t('বায়োডাটা', 'Biography'),
+        'experienceYears': t('অভিজ্ঞতা (বছর)', 'Years of experience'),
+        'workplaceName': t('কর্মস্থল', 'Workplace'),
+        'workplaceAddress': t('কর্মস্থলের ঠিকানা', 'Workplace address'),
+      },
+      {
+        for (final k in [
+          'displayName',
+          'bio',
+          'experienceYears',
+          'workplaceName',
+          'workplaceAddress',
+        ])
+          k: profile[k]?.toString() ?? '',
+      },
+    );
+    if (values == null || !mounted) return;
+    final years = int.tryParse(values['experienceYears'] ?? '');
+    if (years == null ||
+        years < 0 ||
+        years > 70 ||
+        (values['bio']?.length ?? 0) < 30 ||
+        (values['displayName']?.length ?? 0) < 2) {
+      setState(
+        () => error = t(
+          'নাম, অন্তত ৩০ অক্ষরের বায়ো ও সঠিক অভিজ্ঞতা দিন।',
+          'Enter a name, a 30-character bio and valid years.',
+        ),
+      );
+      return;
+    }
+    await save(() async {
+      await put('/public-profile', {...values, 'experienceYears': years});
+    });
+  }
+
+  Future<void> education([Map? item]) async {
+    final v = await edit(
+      t('শিক্ষাগত যোগ্যতা', 'Education'),
+      {
+        'degree': t('ডিগ্রি', 'Degree'),
+        'institute': t('কলেজ বা বিশ্ববিদ্যালয়', 'College or university'),
+        'year': t('পাসের বছর (ঐচ্ছিক)', 'Graduation year (optional)'),
+      },
+      {
+        for (final k in ['degree', 'institute', 'year'])
+          k: item?[k]?.toString() ?? '',
+      },
+    );
+    if (v == null || !mounted) return;
+    final year = int.tryParse(v['year'] ?? '');
+    if ((v['degree'] ?? '').isEmpty ||
+        (v['institute'] ?? '').isEmpty ||
+        ((v['year'] ?? '').isNotEmpty && year == null)) {
+      setState(
+        () => error = t(
+          'ডিগ্রি, প্রতিষ্ঠান ও সঠিক বছর দিন।',
+          'Enter a degree, institute and valid year.',
+        ),
+      );
+      return;
+    }
+    final entries = (profile['education'] as List? ?? [])
+        .whereType<Map>()
+        .map((e) => Json.from(e))
+        .toList();
+    final entry = {
+      'degree': v['degree'],
+      'institute': v['institute'],
+      'year': year,
+    };
+    if (item == null) {
+      entries.add(entry);
+    } else {
+      final index = (profile['education'] as List).indexOf(item);
+      if (index < 0) return;
+      entries[index] = entry;
+    }
+    await save(() async {
+      await put('/public-profile', {'education': entries});
+    });
+  }
+
+  bool get setup => widget.section == 'setup';
+  bool get showProfile => setup || widget.section == 'profile';
+  bool get showAreas => setup || widget.section == 'areas';
+  bool get showServices => setup;
+  bool get showOfferings => showServices || widget.section == 'offerings';
+
+  bool matchesQuery(String query, Iterable<Object?> values) {
+    final q = query.trim().toLowerCase();
+    return q.isEmpty ||
+        values.any((v) => v.toString().toLowerCase().contains(q));
+  }
+
+  Widget searchField(String label, ValueChanged<String> onChanged) => Padding(
+    padding: const EdgeInsets.only(bottom: 16),
+    child: TextField(
+      decoration: InputDecoration(
+        labelText: label,
+        prefixIcon: const Icon(Icons.search),
+        border: const OutlineInputBorder(),
+      ),
+      onChanged: onChanged,
+    ),
+  );
+
+  Widget catalogSections() {
+    final catalog = (services['catalog'] as List? ?? []).whereType<Map>();
+    final groups = <String, List<Map>>{};
+    for (final item in catalog) {
+      final species = (item['species'] as List? ?? []).whereType<String>();
+      if (!matchesQuery(catalogQuery, [
+        item['titleBn'],
+        item['titleEn'],
+        categoryName(item['category']?.toString() ?? ''),
+        ...species.map(animalName),
+      ])) {
+        continue;
+      }
+      for (final animal in species.isEmpty ? [''] : species) {
+        groups.putIfAbsent(animal, () => []).add(item);
+      }
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          t('প্রাণী অনুযায়ী সেবা খুলুন', 'Browse services by animal'),
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+        const SizedBox(height: 12),
+        searchField(
+          t('সেবা বা প্রাণী খুঁজুন', 'Search services or animals'),
+          (v) => setState(() => catalogQuery = v),
+        ),
+        if (groups.isEmpty)
+          Text(t('কোনো মিল পাওয়া যায়নি।', 'No matching services.')),
+        for (final group in groups.entries)
+          Card(
+            child: ExpansionTile(
+              key: PageStorageKey('catalog-${group.key}'),
+              leading: const Icon(Icons.pets_outlined),
+              title: Text(
+                group.key.isEmpty
+                    ? t('অন্যান্য সেবা', 'Other services')
+                    : animalName(group.key),
+              ),
+              subtitle: Text(
+                t(
+                  '${group.value.length}টি সেবা',
+                  '${group.value.length} services',
+                ),
+              ),
+              children: [
+                for (final c in group.value)
+                  ListTile(
+                    title: Text(
+                      (widget.english ? c['titleEn'] : c['titleBn'])
+                              ?.toString() ??
+                          c['titleBn']?.toString() ??
+                          '',
+                    ),
+                    subtitle: Text(
+                      categoryName(c['category']?.toString() ?? ''),
+                    ),
+                    trailing: Icon(
+                      c['alreadyAdded'] == true
+                          ? Icons.check_circle_outline
+                          : Icons.add_circle_outline,
+                    ),
+                    onTap: busy || c['alreadyAdded'] == true
+                        ? null
+                        : () => addService(c),
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget myServices() {
+    final items = (services['offerings'] as List? ?? [])
+        .whereType<Map>()
+        .where(
+          (s) => matchesQuery(offeringQuery, [
+            s['title'],
+            serviceModeName(s['mode']?.toString() ?? ''),
+            ...(s['species'] as List? ?? []).whereType<String>().map(
+              animalName,
+            ),
+          ]),
+        )
+        .toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        searchField(
+          t('আমার সেবা খুঁজুন', 'Search my services'),
+          (v) => setState(() => offeringQuery = v),
+        ),
+        if (items.isEmpty)
+          Text(t('কোনো সেবা পাওয়া যায়নি।', 'No services found.')),
+        for (final s in items)
+          Card(
+            child: ListTile(
+              title: Text(s['title']?.toString() ?? ''),
+              subtitle: Text(
+                [
+                  '${s['priceBdt'] ?? ''} BDT',
+                  approvalName(s['approval']),
+                  if (s['isActive'] == true)
+                    t('চালু', 'Active')
+                  else
+                    t('বন্ধ', 'Inactive'),
+                ].join(' · '),
+              ),
+              trailing: const Icon(Icons.edit_outlined),
+              onTap: busy ? null : () => editOffering(s),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Future<void> uploadMedia(String kind) async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'],
+      withData: true,
+    );
+    if (result == null || !mounted) return;
+    final bytes = result.files.single.bytes;
+    if (bytes == null) return;
+    final photo = await reviewPhoto(
+      context,
+      bytes,
+      aspectRatio: kind == 'cover' ? 16 / 9 : 1,
+      english: widget.english,
+    );
+    if (photo == null || !mounted) return;
+    await save(() async {
+      await widget.api.request(
+        'POST',
+        '/api/mobile/partner/public-profile/media',
+        file: photo,
+        type: kind,
+      );
+    });
+  }
+
+  Future<void> profileTags(String key, String title) async {
+    final old = (profile[key] as List? ?? []).whereType<String>().join(', ');
+    final v = await edit(
+      title,
+      {'tags': t('কমা দিয়ে আলাদা করুন', 'Separate with commas')},
+      {'tags': old},
+    );
+    if (v == null || !mounted) return;
+    await save(() async {
+      await put('/public-profile', {
+        key: (v['tags'] ?? '')
+            .split(',')
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty)
+            .toList(),
+      });
+    });
+  }
+
+  Future<void> profileAddress(String key, String title) async {
+    final current = profile[key] as Map? ?? {};
+    final v = await edit(
+      title,
+      {'text': t('ঠিকানা', 'Address')},
+      {'text': current['text']?.toString() ?? ''},
+    );
+    if (v == null || !mounted) return;
+    await save(() async {
+      await put('/public-profile', {
+        key: {
+          'districtId': current['districtId'],
+          'upazilaId': current['upazilaId'],
+          'text': v['text'],
+        },
+      });
+    });
+  }
+
+  Future<void> experience([Map? item]) async {
+    final keys = ['title', 'organization', 'from', 'to', 'description'];
+    final v = await edit(
+      t('কর্ম অভিজ্ঞতা', 'Work experience'),
+      {
+        'title': t('পদবি', 'Job title'),
+        'organization': t('প্রতিষ্ঠান', 'Organization'),
+        'from': t('শুরুর মাস (YYYY-MM)', 'Start month (YYYY-MM)'),
+        'to': t('শেষের মাস (ঐচ্ছিক)', 'End month (optional)'),
+        'description': t('বিবরণ', 'Description'),
+      },
+      {for (final k in keys) k: item?[k]?.toString() ?? ''},
+    );
+    if (v == null || !mounted) return;
+    final entries = (profile['experiences'] as List? ?? [])
+        .whereType<Map>()
+        .map((e) => Json.from(e))
+        .toList();
+    final entry = {
+      for (final k in keys)
+        k:
+            (k == 'from' || k == 'to' || k == 'description') &&
+                (v[k] ?? '').isEmpty
+            ? null
+            : v[k],
+    };
+    if (item == null) {
+      entries.add(entry);
+    } else {
+      final index = (profile['experiences'] as List).indexOf(item);
+      if (index < 0) return;
+      entries[index] = entry;
+    }
+    await save(() async {
+      await put('/public-profile', {'experiences': entries});
+    });
+  }
+
+  Future<List<String>?> chooseSpecies(List<String> species) {
+    final selected = <String>{};
+    final names = {
+      'cattle_goat': t('গরু ও ছাগল', 'Cattle and goats'),
+      'poultry_duck': t('মুরগি ও হাঁস', 'Poultry and ducks'),
+      'pet': t('পোষা প্রাণী', 'Pets'),
+    };
+    return Navigator.of(context).push<List<String>>(
+      MaterialPageRoute(
+        builder: (context) => StatefulBuilder(
+          builder: (context, update) => Scaffold(
+            appBar: AppBar(
+              title: Text(t('প্রাণীর শ্রেণি', 'Animal categories')),
+            ),
+            body: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                for (final s in species)
+                  CheckboxListTile(
+                    title: Text(names[s] ?? s),
+                    value: selected.contains(s),
+                    onChanged: (v) => update(() {
+                      if (v == true) {
+                        selected.add(s);
+                      } else {
+                        selected.remove(s);
+                      }
+                    }),
+                  ),
+                FilledButton(
+                  onPressed: selected.isEmpty
+                      ? null
+                      : () => Navigator.pop(context, selected.toList()),
+                  child: Text(t('পরবর্তী', 'Continue')),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> editAreas() async {
+    final result = await Navigator.of(context).push<CoverageSelection>(
+      MaterialPageRoute(
+        builder: (_) => PartnerAreaPicker(
+          api: widget.api,
+          area: {...area, 'role': area['role'] ?? widget.role},
+          english: widget.english,
+        ),
+      ),
+    );
+    if (result != null && mounted) {
+      await save(() async {
+        await put('/area', {
+          'role': result.role,
+          'areaIds': result.areaIds.toList(),
+        });
+      });
+    }
+  }
+
+  String categoryName(String key) => switch (key) {
+    'CONSULTATION' => t('পরামর্শ', 'Consultation'),
+    'SURGERY' => t('অপারেশন', 'Surgery'),
+    'TREATMENT' => t('চিকিৎসা', 'Treatment'),
+    'VACCINATION' => t('টিকা', 'Vaccination'),
+    'FIELD' => t('মাঠ পর্যায়', 'Field'),
+    _ => key,
+  };
+  String animalName(String key) => switch (key) {
+    'cattle_goat' => t('গরু ও ছাগল', 'Cattle and goats'),
+    'poultry_duck' => t('মুরগি ও হাঁস', 'Poultry and ducks'),
+    'pet' => t('পোষা প্রাণী', 'Pets'),
+    'cat' => t('বিড়াল', 'Cat'),
+    'dog' => t('কুকুর', 'Dog'),
+    'bird' => t('পাখি', 'Bird'),
+    'reptile' => t('সরীসৃপ', 'Reptile'),
+    'other_pet' => t('অন্যান্য পোষা প্রাণী', 'Other pets'),
+    'rabbit' => t('খরগোশ', 'Rabbit'),
+    _ => key,
+  };
+
+  String serviceModeName(String mode) => switch (mode) {
+    'ONLINE_CONSULTATION' => t('অনলাইন পরামর্শ', 'Online consultation'),
+    'HOME_VISIT' => t('হোম ভিজিট', 'Home visit'),
+    'EMERGENCY_CALL' || 'EMERGENCY' => t('জরুরি অনলাইন', 'Emergency online'),
+    'EMERGENCY_HOME' => t('জরুরি হোম ভিজিট', 'Emergency home visit'),
+    _ => mode,
+  };
+
+  Future<void> openServiceControls() async {
+    await openServiceSection('service_controls');
+  }
+
+  Future<void> openServiceSection(String section) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => PartnerWorkspace(
+          api: widget.api,
+          english: widget.english,
+          role: widget.role,
+          openDocuments: widget.openDocuments,
+          section: section,
+        ),
+      ),
+    );
+    if (mounted) await load();
+  }
+
+  Widget serviceControls() {
+    final offerings = (services['offerings'] as List? ?? [])
+        .whereType<Map>()
+        .toList();
+    final theme = Theme.of(context);
+    final modes = offerings.map((o) => o['mode']?.toString() ?? '').toSet();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          t('কোন সেবা দেবেন?', 'Which services will you provide?'),
+          style: theme.textTheme.headlineSmall,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          t(
+            'প্রতিটি সেবা চালু বা বন্ধ করুন। একাধিক প্রাণী যুক্ত থাকলে পরিবর্তনটি সবার জন্য প্রযোজ্য। চালু করার অনুরোধে পুনরায় অনুমোদন লাগতে পারে।',
+            'Switch each service on or off. Changes apply to all animals listed for that service. Reactivation may require review.',
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (offerings.isEmpty)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                t(
+                  'এখনও কোনো সেবা যোগ করা হয়নি। সেবা ও ফি থেকে সেবা যোগ করুন।',
+                  'No services yet. Add a service from Services and fees.',
+                ),
+              ),
+            ),
+          ),
+        for (final mode in modes) ...[
+          Text(serviceModeName(mode), style: theme.textTheme.titleLarge),
+          const SizedBox(height: 8),
+          for (final item in offerings.where((o) => o['mode'] == mode))
+            Card(
+              child: SwitchListTile(
+                title: Text(item['title']?.toString() ?? ''),
+                subtitle: Text(
+                  [
+                    (item['species'] as List? ?? [])
+                        .whereType<String>()
+                        .map(animalName)
+                        .join(', '),
+                    approvalName(item['approval']),
+                    if ((item['pendingEdit'] as Map?)?['isActive'] == true)
+                      t('চালুর অনুরোধ যাচাইাধীন', 'Activation under review'),
+                  ].where((s) => s.isNotEmpty).join(' · '),
+                ),
+                value: item['isActive'] == true,
+                onChanged:
+                    busy ||
+                        item['approval'] != 'APPROVED' ||
+                        (item['pendingEdit'] as Map?)?['isActive'] == true
+                    ? null
+                    : (value) => save(() async {
+                        await widget.api.request(
+                          'PATCH',
+                          '/api/mobile/partner/services/${item['id']}',
+                          body: {'isActive': value},
+                        );
+                      }),
+              ),
+            ),
+          const SizedBox(height: 16),
+        ],
+      ],
+    );
+  }
+
+  Future<void> applyPetSpecies(String species) async {
+    final previous =
+        (petTrack['petReviews'] as Map? ?? {})[species] as Map? ?? {};
+    final animal = petAnimals
+        .where((a) => a['bookingSpecies'] == species)
+        .firstOrNull;
+    final label = animal == null
+        ? animalName(species)
+        : (animal[widget.english ? 'labelEn' : 'labelBn']?.toString() ??
+              animalName(species));
+    final submitted = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => PetSpeciesApplicationScreen(
+          api: widget.api,
+          english: widget.english,
+          species: species,
+          label: label,
+          imageKey: animal?['imageKey']?.toString(),
+          previous: previous,
+        ),
+      ),
+    );
+    if (submitted == true && mounted) {
+      await load();
+      if (mounted) await openPetStatus(species, label);
+    }
+  }
+
+  Future<void> openPetStatus(String species, String label) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => PetApplicationStatusScreen(
+          api: widget.api,
+          english: widget.english,
+          species: species,
+          label: label,
+        ),
+      ),
+    );
+  }
+
+  Widget emergencyApproval() {
+    final review = emergencyView['review'] as Map? ?? {};
+    final coverage = emergencyView['coverage'] as Map? ?? {};
+    final status = review['status']?.toString() ?? '';
+    return Card(
+      child: ListTile(
+        leading: Icon(
+          Icons.bolt_outlined,
+          color: Theme.of(context).colorScheme.primary,
+        ),
+        title: Text(t('জরুরি সেবার অনুমোদন', 'Emergency approval')),
+        subtitle: Text(
+          '${coverage['count'] ?? 0}/${coverage['total'] ?? 8} · ${approvalName(status.isEmpty ? '—' : status)}',
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () async {
+          final submitted = await Navigator.of(context).push<bool>(
+            MaterialPageRoute(
+              builder: (_) => DoctorEmergencyApplicationScreen(
+                api: widget.api,
+                english: widget.english,
+                view: emergencyView,
+              ),
+            ),
+          );
+          if (submitted == true && mounted) {
+            await load();
+            if (mounted && emergencyView['review'] != null) {
+              await Navigator.of(context).push<bool>(
+                MaterialPageRoute(
+                  builder: (_) => DoctorEmergencyApplicationScreen(
+                    api: widget.api,
+                    english: widget.english,
+                    view: emergencyView,
+                  ),
+                ),
+              );
+            }
+          }
+        },
+      ),
+    );
+  }
+
+  Widget petApprovals() {
+    final reviews = (petTrack['petReviews'] as Map? ?? {});
+    return Card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+            child: Text(
+              t('পোষা প্রাণীর অনুমোদন', 'Pet species approvals'),
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              t(
+                'প্রতিটি প্রজাতির আবেদন আলাদাভাবে দিন। প্রমাণপত্র ডকুমেন্ট বিভাগে জমা দিন।',
+                'Apply for each species separately. Submit evidence in Documents.',
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: petAnimals.isEmpty
+                ? Text(
+                    t(
+                      'কোনো প্রাণীর তালিকা পাওয়া যায়নি।',
+                      'No pet species available.',
+                    ),
+                  )
+                : Column(
+                    children: [
+                      for (var i = 0; i < petAnimals.length; i += 2)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: IntrinsicHeight(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(
+                                  child: petApprovalCard(
+                                    petAnimals[i],
+                                    reviews,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: i + 1 < petAnimals.length
+                                      ? petApprovalCard(
+                                          petAnimals[i + 1],
+                                          reviews,
+                                        )
+                                      : const SizedBox.shrink(),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget petApprovalCard(Json animal, Map reviews) {
+    final species = animal['bookingSpecies'] as String;
+    final review = reviews[species] as Map?;
+    final status = review?['status'];
+    final canApply =
+        review == null ||
+        status == 'REJECTED' ||
+        (status == 'PENDING_VERIFICATION' &&
+            (review['reviewNote'] != null ||
+                review['legacy'] == true ||
+                (review['evidenceDocumentIds'] as List? ?? []).isEmpty));
+    final label = switch (status) {
+      'ACTIVE' => t('অনুমোদিত', 'Approved'),
+      'SUSPENDED' => t('স্থগিত', 'Suspended'),
+      'REJECTED' => t('প্রত্যাখ্যাত', 'Rejected'),
+      'PENDING_VERIFICATION' =>
+        review?['reviewNote'] != null
+            ? t('সংশোধন প্রয়োজন', 'Changes requested')
+            : t('যাচাই চলছে', 'Under review'),
+      _ => t('আবেদন করা হয়নি', 'Not applied'),
+    };
+    final imageKey = animal['imageKey'];
+    final fallback = Icon(
+      Icons.pets_outlined,
+      color: Theme.of(context).colorScheme.primary,
+      size: 32,
+    );
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              height: 64,
+              child:
+                  imageKey is String &&
+                      RegExp(r'^[a-z0-9_]{1,80}$').hasMatch(imageKey)
+                  ? Image.asset(
+                      'assets/images/animals/$imageKey.png',
+                      excludeFromSemantics: true,
+                      errorBuilder: (_, _, _) => fallback,
+                    )
+                  : fallback,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              (widget.english ? animal['labelEn'] : animal['labelBn'])
+                  .toString(),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+            if (review?['reviewNote'] != null)
+              Text(
+                review!['reviewNote'].toString(),
+                textAlign: TextAlign.center,
+              ),
+            if (review != null)
+              TextButton(
+                onPressed: () => openPetStatus(
+                  species,
+                  (widget.english ? animal['labelEn'] : animal['labelBn'])
+                      .toString(),
+                ),
+                child: Text(t('বিস্তারিত দেখুন', 'View details')),
+              ),
+            if (canApply)
+              TextButton(
+                onPressed: busy ? null : () => applyPetSpecies(species),
+                child: Text(t('আবেদন', 'Apply')),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String approvalName(Object? value) => switch (value) {
+    'PENDING' => t('অনুমোদনের অপেক্ষায়', 'Awaiting approval'),
+    'APPROVED' => t('অনুমোদিত', 'Approved'),
+    'REJECTED' => t('অনুমোদিত হয়নি', 'Rejected'),
+    _ => value?.toString() ?? '',
+  };
+
+  Future<void> addService([Map? selected]) async {
+    if (widget.role == 'HEALTH_WORKER') {
+      await editWorkerService();
+      return;
+    }
+    final catalog = (services['catalog'] as List? ?? [])
+        .whereType<Map>()
+        .where((c) => c['alreadyAdded'] != true)
+        .toList();
+    final item =
+        selected ??
+        await Navigator.of(context).push<Map>(
+          MaterialPageRoute(
+            builder: (context) => Scaffold(
+              appBar: AppBar(title: Text(t('সেবা বাছুন', 'Choose service'))),
+              body: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  if (catalog.isEmpty)
+                    Text(
+                      t(
+                        'নতুন ক্যাটালগ সেবা নেই।',
+                        'No additional catalog services.',
+                      ),
+                    ),
+                  for (final c in catalog)
+                    ListTile(
+                      title: Text(c['titleBn'] as String),
+                      subtitle: Text(
+                        '${categoryName(c['category']?.toString() ?? '')} · ${(c['species'] as List? ?? []).whereType<String>().map(animalName).join(', ')}',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.pop(context, c),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+    if (item == null || !mounted) return;
+    if (item['category'] == 'SURGERY') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(t('হোম ভিজিটে অপারেশন', 'Home surgery')),
+          content: Text(
+            t(
+              'এই সেবা শুধু হোম ভিজিট হিসেবে জমা হবে। প্রকাশের আগে অ্যাডমিনের অনুমোদন লাগবে।',
+              'This service is submitted for home visits only. Admin approval is required before publication.',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(t('ফিরুন', 'Back')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(t('এগিয়ে যান', 'Continue')),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    final v = await edit(t('সেবার ফি', 'Service fee'), {
+      'price': t('ফি (টাকা)', 'Fee (BDT)'),
+    }, {});
+    if (v == null || !mounted) return;
+    final price = double.tryParse(v['price'] ?? '');
+    if (price == null || price < 0) {
+      setState(() => error = t('সঠিক ফি দিন।', 'Enter a valid fee.'));
+      return;
+    }
+    await save(() async {
+      await widget.api.request(
+        'POST',
+        '/api/mobile/partner/services',
+        body: {'catalogId': item['id'], 'priceBdt': price},
+      );
+    });
+  }
+
+  Future<void> editWorkerService([Map? item]) async {
+    final v = await edit(
+      t('সেবার বিবরণ', 'Service details'),
+      {
+        'name': t('সেবার নাম', 'Service name'),
+        'description': t('সেবার বিবরণ', 'Description'),
+        'fee': t('ফি', 'Fee'),
+      },
+      {
+        'name': item?['name']?.toString() ?? '',
+        'description': item?['description']?.toString() ?? '',
+        'fee': item?['feeBdt']?.toString() ?? '',
+      },
+    );
+    if (v == null || !mounted) return;
+    final fee = double.tryParse(v['fee'] ?? '');
+    if ((v['name']?.isEmpty ?? true) ||
+        (v['description']?.isEmpty ?? true) ||
+        fee == null ||
+        fee < 0) {
+      setState(
+        () => error = t(
+          'নাম, বিবরণ ও ফি সঠিকভাবে দিন।',
+          'Enter a name, description and valid fee.',
+        ),
+      );
+      return;
+    }
+    await save(() async {
+      final existing = (services['services'] as List? ?? [])
+          .whereType<Map>()
+          .map(
+            (s) => {
+              'code': s['code'],
+              'name': s['name'],
+              'feeBdt': s['feeBdt'],
+              'active': s['active'],
+              if (s['description'] != null) 'description': s['description'],
+            },
+          )
+          .toList();
+      final updated = {
+        'name': v['name'],
+        'description': v['description'],
+        'feeBdt': fee,
+        'active': item?['active'] ?? true,
+        if (item != null) 'code': item['code'],
+      };
+      if (item == null) {
+        existing.add(updated);
+      } else {
+        final index = existing.indexWhere((s) => s['code'] == item['code']);
+        if (index < 0) return;
+        existing[index] = updated;
+      }
+      await put(servicePath, {'services': existing});
+    });
+  }
+
+  Future<void> customService() async {
+    final v = await edit(t('নিজস্ব সেবা', 'Custom service'), {
+      'title': t('সেবার নাম', 'Service title'),
+      'description': t('সেবার বিবরণ', 'Description'),
+      'price': t('ফি (টাকা)', 'Fee (BDT)'),
+    }, {});
+    if (v == null || !mounted) return;
+    final price = double.tryParse(v['price'] ?? '');
+    if ((v['title']?.length ?? 0) < 3 ||
+        (v['description']?.isEmpty ?? true) ||
+        price == null ||
+        price < 0) {
+      setState(
+        () => error = t(
+          'নাম, বিবরণ ও সঠিক ফি দিন।',
+          'Enter a title, description and valid fee.',
+        ),
+      );
+      return;
+    }
+    final species = (services['allowedSpecies'] as List? ?? [])
+        .whereType<String>()
+        .where((s) => ['cattle_goat', 'poultry_duck', 'pet'].contains(s))
+        .toList();
+    if (species.isEmpty) {
+      setState(
+        () => error = t(
+          'প্রাণীর ধরন অনুমোদিত নেই।',
+          'No eligible animal category.',
+        ),
+      );
+      return;
+    }
+    final chosenSpecies = await chooseSpecies(species);
+    if (chosenSpecies == null || !mounted) return;
+    String? mode;
+    if (widget.role == 'DOCTOR') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(t('হোম ভিজিট', 'Home visit')),
+          content: Text(
+            t(
+              'নিজস্ব সেবা হোম ভিজিট হিসেবে অ্যাডমিনের অনুমোদনের জন্য জমা হবে। অনলাইন পরামর্শের জন্য ক্যাটালগ ব্যবহার করুন।',
+              'Custom services require admin approval as home visits. Use the catalog for online consultations.',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(t('ফিরুন', 'Back')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(t('জমা দিন', 'Submit')),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      mode = 'HOME_VISIT';
+    } else {
+      mode = await showDialog<String>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: Text(t('সেবার ধরন', 'Delivery mode')),
+          children: [
+            for (final entry in {
+              'ONLINE_CONSULTATION': t('অনলাইন পরামর্শ', 'Online consultation'),
+              'HOME_VISIT': t('হোম ভিজিট', 'Home visit'),
+              'EMERGENCY_CALL': t('জরুরি কল', 'Emergency call'),
+              'EMERGENCY_HOME': t('জরুরি হোম ভিজিট', 'Emergency home visit'),
+            }.entries)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, entry.key),
+                child: Text(entry.value),
+              ),
+          ],
+        ),
+      );
+      if (mode == null || !mounted) return;
+    }
+    await save(() async {
+      await widget.api.request(
+        'POST',
+        '/api/mobile/partner/services',
+        body: {
+          'title': v['title'],
+          'description': v['description'],
+          'priceBdt': price,
+          'mode': mode,
+          'species': chosenSpecies,
+        },
+      );
+    });
+  }
+
+  Future<void> editOffering(Map item) async {
+    final v = await edit(
+      t('সেবার বিবরণ', 'Service details'),
+      {
+        'title': t('নাম', 'Title'),
+        'description': t('বিবরণ', 'Description'),
+        'price': t('ফি', 'Fee'),
+      },
+      {
+        'title': item['title']?.toString() ?? '',
+        'description': item['description']?.toString() ?? '',
+        'price': item['priceBdt']?.toString() ?? '',
+      },
+    );
+    if (v == null || !mounted) return;
+    final price = double.tryParse(v['price'] ?? '');
+    if (price == null || price < 0 || (v['title']?.length ?? 0) < 3) {
+      setState(
+        () =>
+            error = t('নাম ও ফি সঠিকভাবে দিন।', 'Enter a valid title and fee.'),
+      );
+      return;
+    }
+    await save(() async {
+      await widget.api.request(
+        'PATCH',
+        '/api/mobile/partner/services/${item['id']}',
+        body: {
+          'title': v['title'],
+          'description': v['description'],
+          'priceBdt': price,
+        },
+      );
+    });
+  }
+
+  String missingLabel(String code) => switch (code) {
+    'VERIFICATION' => t('প্রশাসকের অনুমোদন', 'Admin approval'),
+    'PROFILE' => t('নাম, বায়ো ও অভিজ্ঞতা', 'Name, biography and experience'),
+    'AREA' => t('সেবার এলাকা', 'Service area'),
+    'SERVICES' => t('অনুমোদিত সক্রিয় সেবা', 'Approved active service'),
+    _ => code.startsWith('DOCUMENT:') ? code.substring(9) : code,
+  };
+
+  Future<void> openProfileSection(String section) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => PartnerWorkspace(
+          api: widget.api,
+          english: widget.english,
+          role: widget.role,
+          section: section == 'services' || section == 'areas'
+              ? section
+              : 'profile_$section',
+          openDocuments: widget.openDocuments,
+        ),
+      ),
+    );
+    if (mounted) await load();
+  }
+
+  Future<void> editBio() async {
+    final values = await edit(
+      t('নাম ও বায়ো', 'Name and biography'),
+      {
+        'displayName': t('প্রদর্শিত নাম', 'Display name'),
+        'bio': t('পেশাগত বায়ো', 'Professional biography'),
+        'experienceYears': t('অভিজ্ঞতা (বছর)', 'Years of experience'),
+      },
+      {
+        for (final k in ['displayName', 'bio', 'experienceYears'])
+          k: profile[k]?.toString() ?? '',
+      },
+    );
+    if (values == null || !mounted) return;
+    final years = int.tryParse(values['experienceYears'] ?? '');
+    if (years == null ||
+        years < 0 ||
+        years > 70 ||
+        (values['bio']?.length ?? 0) < 30 ||
+        (values['displayName']?.length ?? 0) < 2) {
+      setState(
+        () => error = t(
+          'নাম, অন্তত ৩০ অক্ষরের বায়ো ও সঠিক অভিজ্ঞতা দিন।',
+          'Enter a name, a 30-character bio and valid years.',
+        ),
+      );
+      return;
+    }
+    await save(() async {
+      await put('/public-profile', {...values, 'experienceYears': years});
+    });
+  }
+
+  Future<void> editWorkplace() async {
+    final values = await edit(
+      t('কর্মস্থল', 'Workplace'),
+      {
+        'workplaceName': t('কর্মস্থলের নাম', 'Workplace name'),
+        'workplaceAddress': t('কর্মস্থলের ঠিকানা', 'Workplace address'),
+      },
+      {
+        'workplaceName': profile['workplaceName']?.toString() ?? '',
+        'workplaceAddress': profile['workplaceAddress']?.toString() ?? '',
+      },
+    );
+    if (values == null || !mounted) return;
+    await save(() async {
+      await put('/public-profile', values);
+    });
+  }
+
+  String get profileTitle => switch (widget.section) {
+    'profile_bio' => t('নাম ও বায়ো', 'Name and biography'),
+    'profile_photo' => t('প্রোফাইল ছবি', 'Profile photo'),
+    'profile_cover' => t('কভার ছবি', 'Cover photo'),
+    'profile_education' => t('শিক্ষাগত যোগ্যতা', 'Education'),
+    'profile_experience' => t('কর্ম অভিজ্ঞতা', 'Work experience'),
+    'profile_languages' => t('ভাষা', 'Languages'),
+    'profile_specialities' => t('বিশেষজ্ঞতা', 'Specialities'),
+    'profile_addresses' => t('কর্মস্থল ও ঠিকানা', 'Workplace and addresses'),
+    'profile_visibility' => t('গ্রাহককে তথ্য দেখানো', 'Customer visibility'),
+    _ => t('পেশাগত প্রোফাইল', 'Professional profile'),
+  };
+
+  Widget profileDetails() {
+    Widget action(
+      IconData icon,
+      String title,
+      String subtitle,
+      VoidCallback onTap,
+    ) => ListTile(
+      leading: Icon(icon, color: Theme.of(context).colorScheme.primary),
+      title: Text(title),
+      subtitle: Text(subtitle),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: busy ? null : onTap,
+    );
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (error != null)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          ),
+        Text(profileTitle, style: Theme.of(context).textTheme.headlineMedium),
+        const SizedBox(height: 16),
+        if (widget.section == 'profile_bio')
+          Card(
+            child: action(
+              Icons.badge_outlined,
+              profile['displayName']?.toString() ?? '',
+              profile['bio']?.toString() ??
+                  t('বায়ো যোগ করুন', 'Add a biography'),
+              editBio,
+            ),
+          ),
+        if (widget.section == 'profile_photo' ||
+            widget.section == 'profile_cover') ...[
+          Builder(
+            builder: (context) {
+              final kind = widget.section == 'profile_photo'
+                  ? 'photo'
+                  : 'cover';
+              final preview = ProfessionalProfileOverview(
+                profile: profile,
+                api: widget.api,
+                english: widget.english,
+                open: (_) {},
+              );
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(16),
+                    child: AspectRatio(
+                      aspectRatio: kind == 'photo' ? 1 : 2.8,
+                      child: preview.media(
+                        kind,
+                        fallback: ColoredBox(
+                          color: Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerHighest,
+                          child: Icon(
+                            kind == 'photo'
+                                ? Icons.person_outline
+                                : Icons.image_outlined,
+                            size: 40,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(mediaStatus((profile[kind] as Map?)?['status'])),
+                  if ((profile[kind] as Map?)?['note'] != null)
+                    Text((profile[kind] as Map)['note'].toString()),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: busy ? null : () => uploadMedia(kind),
+                    icon: const Icon(Icons.upload_outlined),
+                    label: Text(t('ছবি বাছুন', 'Choose photo')),
+                  ),
+                ],
+              );
+            },
+          ),
+        ],
+        if (widget.section == 'profile_education') ...[
+          for (final e
+              in (profile['education'] as List? ?? []).whereType<Map>())
+            Card(
+              child: action(
+                Icons.school_outlined,
+                e['degree']?.toString() ?? '',
+                [e['institute'], e['year']].where((v) => v != null).join(' · '),
+                () => education(e),
+              ),
+            ),
+          FilledButton.icon(
+            onPressed: busy ? null : () => education(),
+            icon: const Icon(Icons.add),
+            label: Text(t('ডিগ্রি যোগ করুন', 'Add degree')),
+          ),
+        ],
+        if (widget.section == 'profile_experience') ...[
+          for (final e
+              in (profile['experiences'] as List? ?? []).whereType<Map>())
+            Card(
+              child: action(
+                Icons.work_outline,
+                e['title']?.toString() ?? '',
+                e['organization']?.toString() ?? '',
+                () => experience(e),
+              ),
+            ),
+          FilledButton.icon(
+            onPressed: busy ? null : () => experience(),
+            icon: const Icon(Icons.add),
+            label: Text(t('অভিজ্ঞতা যোগ করুন', 'Add experience')),
+          ),
+        ],
+        if (widget.section == 'profile_languages' ||
+            widget.section == 'profile_specialities')
+          Card(
+            child: action(
+              widget.section == 'profile_languages'
+                  ? Icons.translate
+                  : Icons.medical_information_outlined,
+              profileTitle,
+              (profile[widget.section == 'profile_languages'
+                                  ? 'languages'
+                                  : 'specialities']
+                              as List? ??
+                          [])
+                      .join(', ')
+                      .isEmpty
+                  ? t('এখনও যোগ করা হয়নি', 'Nothing added yet')
+                  : (profile[widget.section == 'profile_languages'
+                                ? 'languages'
+                                : 'specialities']
+                            as List)
+                        .join(', '),
+              () => profileTags(
+                widget.section == 'profile_languages'
+                    ? 'languages'
+                    : 'specialities',
+                profileTitle,
+              ),
+            ),
+          ),
+        if (widget.section == 'profile_addresses')
+          Card(
+            child: Column(
+              children: [
+                action(
+                  Icons.business_outlined,
+                  t('কর্মস্থল', 'Workplace'),
+                  profile['workplaceName']?.toString() ?? '',
+                  editWorkplace,
+                ),
+                for (final key in ['presentAddress', 'permanentAddress'])
+                  action(
+                    Icons.location_on_outlined,
+                    key == 'presentAddress'
+                        ? t('বর্তমান ঠিকানা', 'Present address')
+                        : t('স্থায়ী ঠিকানা', 'Permanent address'),
+                    (profile[key] as Map?)?['text']?.toString() ?? '',
+                    () => profileAddress(
+                      key,
+                      key == 'presentAddress'
+                          ? t('বর্তমান ঠিকানা', 'Present address')
+                          : t('স্থায়ী ঠিকানা', 'Permanent address'),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        if (widget.section == 'profile_visibility')
+          Card(
+            child: Column(
+              children: [
+                for (final entry in {
+                  'workplace': t('কর্মস্থল', 'Workplace'),
+                  'experience': t('অভিজ্ঞতা', 'Experience'),
+                  'education': t('শিক্ষা', 'Education'),
+                  'address': t('ঠিকানা', 'Address'),
+                  'languages': t('ভাষা', 'Languages'),
+                }.entries)
+                  SwitchListTile(
+                    title: Text(entry.value),
+                    value:
+                        (profile['visibility'] as Map?)?[entry.key] as bool? ??
+                        true,
+                    onChanged: busy
+                        ? null
+                        : (v) => save(() async {
+                            await put('/public-profile', {
+                              'visibility': {entry.key: v},
+                            });
+                          }),
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  String mediaStatus(Object? status) => switch (status) {
+    'APPROVED' => t('অনুমোদিত · ছবি বদলান', 'Approved · Replace photo'),
+    'PENDING' => t('যাচাইাধীন', 'In review'),
+    'REJECTED' => t('আবার ছবি দিন', 'Upload a replacement'),
+    _ => t('ছবি যোগ করুন', 'Add a photo'),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final ready = (availability['readiness'] as List? ?? []).whereType<Map>();
+    if (widget.section == 'profile' || widget.section.startsWith('profile_')) {
+      return Scaffold(
+        appBar: AppBar(title: Text(profileTitle)),
+        body: SafeArea(
+          child: loading
+              ? const Center(child: CircularProgressIndicator())
+              : error != null && profile.isEmpty
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(error!),
+                      TextButton(
+                        onPressed: load,
+                        child: Text(t('আবার চেষ্টা করুন', 'Retry')),
+                      ),
+                    ],
+                  ),
+                )
+              : Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 600),
+                    child: widget.section == 'profile'
+                        ? ProfessionalProfileOverview(
+                            profile: profile,
+                            api: widget.api,
+                            english: widget.english,
+                            open: openProfileSection,
+                          )
+                        : profileDetails(),
+                  ),
+                ),
+        ),
+      );
+    }
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(switch (widget.section) {
+          'profile' => t('পেশাগত প্রোফাইল', 'Professional profile'),
+          'areas' => t('সেবার এলাকা', 'Service areas'),
+          'services' => t('সেবা ও ফি', 'Services and fees'),
+          'offerings' => t('আমার চলমান সেবা', 'My services'),
+          'catalog' => t('সেবা ক্যাটালগ', 'Service catalog'),
+          'approvals' => t(
+            'প্রজাতি ও জরুরি অনুমোদন',
+            'Species and emergency approvals',
+          ),
+          'service_controls' => t('সেবা চালু / বন্ধ', 'Service availability'),
+          _ => t('পার্টনার সেটআপ', 'Partner setup'),
+        }),
+      ),
+      body: SafeArea(
+        child: loading
+            ? const Center(child: CircularProgressIndicator())
+            : Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 560),
+                  child: ListView(
+                    padding: const EdgeInsets.all(16),
+                    children: [
+                      if (error != null)
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Text(error!),
+                          ),
+                        ),
+                      if (setup)
+                        Text(
+                          t('সেবা চালুর প্রস্তুতি', 'Service setup'),
+                          style: Theme.of(context).textTheme.headlineMedium,
+                        ),
+                      const SizedBox(height: 12),
+                      if (widget.section == 'services') ...[
+                        for (final entry in {
+                          'offerings': t('আমার চলমান সেবা', 'My services'),
+                          if (widget.role != 'HEALTH_WORKER')
+                            'catalog': t('সেবা ক্যাটালগ', 'Service catalog'),
+                          if (widget.role == 'DOCTOR')
+                            'approvals': t(
+                              'প্রজাতি ও জরুরি অনুমোদন',
+                              'Species and emergency approvals',
+                            ),
+                          if (widget.role == 'DOCTOR')
+                            'service_controls': t(
+                              'সেবা চালু / বন্ধ',
+                              'Service availability',
+                            ),
+                          'areas': t('সেবার এলাকা', 'Service areas'),
+                        }.entries)
+                          Card(
+                            child: ListTile(
+                              title: Text(entry.value),
+                              trailing: const Icon(Icons.chevron_right),
+                              onTap: () => openServiceSection(entry.key),
+                            ),
+                          ),
+                      ],
+                      if (widget.role == 'DOCTOR' && (showProfile || showAreas))
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Text(
+                              t(
+                                'পেশাগত তথ্য বা সেবার এলাকা বদলালে পুনরায় যাচাই না হওয়া পর্যন্ত সেবা সাময়িক বন্ধ থাকবে।',
+                                'Changing professional details or service areas pauses services until they are reviewed again.',
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (widget.role == 'DOCTOR' && showServices)
+                        Card(
+                          child: ListTile(
+                            leading: const Icon(Icons.tune),
+                            title: Text(
+                              t('সেবা চালু / বন্ধ', 'Service availability'),
+                            ),
+                            subtitle: Text(
+                              t(
+                                'অনলাইন ও হোম ভিজিটের সেবা পরিচালনা করুন',
+                                'Manage online and home visit services',
+                              ),
+                            ),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: busy ? null : openServiceControls,
+                          ),
+                        ),
+                      if (widget.section == 'service_controls')
+                        serviceControls(),
+                      if (widget.role == 'DOCTOR' && showServices)
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Text(
+                              t(
+                                'নতুন সেবা ও ফি পরিবর্তন যাচাইয়ের জন্য যাবে। সাধারণ ফি বদলালে প্রোফাইল পুনরায় যাচাই পর্যন্ত সেবা বন্ধ থাকবে।',
+                                'New services and fee changes require review. Changing general fees pauses services until the profile is reviewed.',
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (showProfile || showAreas)
+                        Card(
+                          child: Column(
+                            children: [
+                              if (showProfile)
+                                ListTile(
+                                  title: Text(t('বায়োডাটা', 'Biography')),
+                                  subtitle: Text(
+                                    profile['displayName'] as String? ?? '',
+                                  ),
+                                  trailing: const Icon(Icons.edit_outlined),
+                                  onTap: busy ? null : editProfile,
+                                ),
+                              if (showAreas)
+                                ListTile(
+                                  title: Text(
+                                    t('সেবার এলাকা', 'Service areas'),
+                                  ),
+                                  subtitle: Text(
+                                    (area['pending'] != null
+                                            ? t(
+                                                'পরিবর্তন যাচাইাধীন · ',
+                                                'Changes under review · ',
+                                              )
+                                            : '') +
+                                        (area['selected'] as List? ?? [])
+                                            .whereType<Map>()
+                                            .map((a) => a['nameBn'])
+                                            .join(', '),
+                                  ),
+                                  trailing: const Icon(
+                                    Icons.location_on_outlined,
+                                  ),
+                                  onTap: busy ? null : editAreas,
+                                ),
+                              if (setup)
+                                ListTile(
+                                  title: Text(
+                                    t('সেবা ও ফি', 'Services and fees'),
+                                  ),
+                                  subtitle: Text(
+                                    t(
+                                      'ক্যাটালগ থেকে সেবা যোগ করুন',
+                                      'Add a service',
+                                    ),
+                                  ),
+                                  trailing: const Icon(Icons.add),
+                                  onTap: busy ? null : addService,
+                                ),
+                              if (setup)
+                                ListTile(
+                                  title: Text(
+                                    t('পরিচয় যাচাই', 'Identity verification'),
+                                  ),
+                                  trailing: const Icon(Icons.chevron_right),
+                                  onTap: busy ? null : widget.openDocuments,
+                                ),
+                            ],
+                          ),
+                        ),
+                      if (showAreas && widget.role == 'DOCTOR') ...[
+                        const SizedBox(height: 12),
+                        DoctorServiceBaseCard(
+                          area: area,
+                          api: widget.api,
+                          english: widget.english,
+                        ),
+                      ],
+                      if (widget.section == 'profile') ...[
+                        const SizedBox(height: 16),
+                        for (final entry in {
+                          'photo': t('প্রোফাইল ছবি', 'Profile photo'),
+                          'cover': t('কভার ছবি', 'Cover photo'),
+                        }.entries)
+                          Card(
+                            child: ListTile(
+                              leading: const Icon(
+                                Icons.add_photo_alternate_outlined,
+                              ),
+                              title: Text(entry.value),
+                              subtitle: Text(
+                                (profile[entry.key] as Map?)?['status']
+                                        ?.toString() ??
+                                    '',
+                              ),
+                              trailing: const Icon(Icons.upload_outlined),
+                              onTap: busy ? null : () => uploadMedia(entry.key),
+                            ),
+                          ),
+                        Text(
+                          t('শিক্ষাগত যোগ্যতা', 'Education'),
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        for (final e
+                            in (profile['education'] as List? ?? [])
+                                .whereType<Map>())
+                          Card(
+                            child: ListTile(
+                              title: Text(e['degree']?.toString() ?? ''),
+                              subtitle: Text(
+                                '${e['institute'] ?? ''} · ${e['year'] ?? ''}',
+                              ),
+                              trailing: const Icon(Icons.edit_outlined),
+                              onTap: busy ? null : () => education(e),
+                            ),
+                          ),
+                        TextButton.icon(
+                          onPressed: busy ? null : () => education(),
+                          icon: const Icon(Icons.add),
+                          label: Text(t('ডিগ্রি যোগ করুন', 'Add degree')),
+                        ),
+                        Text(
+                          t('কর্ম অভিজ্ঞতা', 'Work experience'),
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        for (final e
+                            in (profile['experiences'] as List? ?? [])
+                                .whereType<Map>())
+                          Card(
+                            child: ListTile(
+                              title: Text(e['title']?.toString() ?? ''),
+                              subtitle: Text(
+                                e['organization']?.toString() ?? '',
+                              ),
+                              trailing: const Icon(Icons.edit_outlined),
+                              onTap: busy ? null : () => experience(e),
+                            ),
+                          ),
+                        TextButton.icon(
+                          onPressed: busy ? null : () => experience(),
+                          icon: const Icon(Icons.add),
+                          label: Text(t('অভিজ্ঞতা যোগ করুন', 'Add experience')),
+                        ),
+                        for (final entry in {
+                          'languages': t('ভাষা', 'Languages'),
+                          'specialities': t('বিশেষজ্ঞতা', 'Specialities'),
+                        }.entries)
+                          Card(
+                            child: ListTile(
+                              title: Text(entry.value),
+                              subtitle: Text(
+                                (profile[entry.key] as List? ?? []).join(', '),
+                              ),
+                              trailing: const Icon(Icons.edit_outlined),
+                              onTap: busy
+                                  ? null
+                                  : () => profileTags(entry.key, entry.value),
+                            ),
+                          ),
+                        for (final entry in {
+                          'presentAddress': t(
+                            'বর্তমান ঠিকানা',
+                            'Present address',
+                          ),
+                          'permanentAddress': t(
+                            'স্থায়ী ঠিকানা',
+                            'Permanent address',
+                          ),
+                        }.entries)
+                          Card(
+                            child: ListTile(
+                              title: Text(entry.value),
+                              subtitle: Text(
+                                (profile[entry.key] as Map?)?['text']
+                                        ?.toString() ??
+                                    '',
+                              ),
+                              trailing: const Icon(Icons.edit_outlined),
+                              onTap: busy
+                                  ? null
+                                  : () =>
+                                        profileAddress(entry.key, entry.value),
+                            ),
+                          ),
+                        Text(
+                          t('গ্রাহককে তথ্য দেখানো', 'Customer visibility'),
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        for (final entry in {
+                          'workplace': t('কর্মস্থল', 'Workplace'),
+                          'experience': t('অভিজ্ঞতা', 'Experience'),
+                          'education': t('শিক্ষা', 'Education'),
+                          'address': t('ঠিকানা', 'Address'),
+                          'languages': t('ভাষা', 'Languages'),
+                        }.entries)
+                          SwitchListTile(
+                            title: Text(entry.value),
+                            value:
+                                (profile['visibility'] as Map?)?[entry.key]
+                                    as bool? ??
+                                true,
+                            onChanged: busy
+                                ? null
+                                : (v) => save(() async {
+                                    await put('/public-profile', {
+                                      'visibility': {entry.key: v},
+                                    });
+                                  }),
+                          ),
+                      ],
+                      if (showOfferings && widget.role != 'HEALTH_WORKER')
+                        TextButton.icon(
+                          onPressed: busy ? null : customService,
+                          icon: const Icon(Icons.add),
+                          label: Text(
+                            t('নিজস্ব সেবা যোগ করুন', 'Add custom service'),
+                          ),
+                        ),
+                      if (showOfferings && widget.role != 'HEALTH_WORKER') ...[
+                        if (widget.section == 'offerings') ...[
+                          Wrap(
+                            spacing: 8,
+                            children: [
+                              OutlinedButton.icon(
+                                onPressed: () => openServiceSection('catalog'),
+                                icon: const Icon(Icons.menu_book_outlined),
+                                label: Text(t('ক্যাটালগ', 'Catalog')),
+                              ),
+                              if (widget.role == 'DOCTOR')
+                                OutlinedButton.icon(
+                                  onPressed: openServiceControls,
+                                  icon: const Icon(Icons.tune),
+                                  label: Text(t('চালু / বন্ধ', 'Availability')),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+                        myServices(),
+                      ],
+                      if (showOfferings && widget.role == 'HEALTH_WORKER')
+                        for (final s
+                            in (services['services'] as List? ?? [])
+                                .whereType<Map>())
+                          ListTile(
+                            title: Text(s['name']?.toString() ?? ''),
+                            subtitle: Text('${s['feeBdt'] ?? ''} BDT'),
+                            trailing: const Icon(Icons.edit_outlined),
+                            onTap: busy ? null : () => editWorkerService(s),
+                          ),
+                      if ((setup || widget.section == 'approvals') &&
+                          widget.role == 'DOCTOR') ...[
+                        petApprovals(),
+                        const SizedBox(height: 12),
+                        emergencyApproval(),
+                        const SizedBox(height: 16),
+                      ],
+                      if ((setup || widget.section == 'catalog') &&
+                          widget.role != 'HEALTH_WORKER')
+                        catalogSections(),
+                      if (setup)
+                        for (final r in ready)
+                          if (r['role'] == widget.role)
+                            Card(
+                              child: Padding(
+                                padding: const EdgeInsets.all(16),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      r['ready'] == true
+                                          ? t(
+                                              'অনলাইন হওয়ার জন্য প্রস্তুত',
+                                              'Ready to go online',
+                                            )
+                                          : t(
+                                              'যাচাই ও প্রোফাইলের কাজ বাকি আছে।',
+                                              'Profile or verification steps remain.',
+                                            ),
+                                    ),
+                                    for (final m
+                                        in (r['missing'] as List? ?? [])
+                                            .whereType<String>())
+                                      Text('• ${missingLabel(m)}'),
+                                  ],
+                                ),
+                              ),
+                            ),
+                      if (setup)
+                        SwitchListTile(
+                          title: Text(t('অনলাইন', 'Online')),
+                          value: availability['online'] == true,
+                          onChanged: busy
+                              ? null
+                              : (v) => save(() async {
+                                  await put('/availability/online', {
+                                    'online': v,
+                                  });
+                                }),
+                        ),
+                      if (busy) const LinearProgressIndicator(),
+                      TextButton(
+                        onPressed: busy ? null : load,
+                        child: Text(t('হালনাগাদ', 'Refresh')),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+      ),
+    );
+  }
+}
