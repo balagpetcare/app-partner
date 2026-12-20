@@ -135,8 +135,12 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.text('Farmer'), findsOneWidget);
+      await tester.tap(find.byType(PopupMenuButton<int>));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       await tester.tap(find.text('Schedule'));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(find.text('Edit weekly schedule'), findsOneWidget);
       expect(find.text('Farmer'), findsNothing);
       await tester.tap(find.text('Requests'));

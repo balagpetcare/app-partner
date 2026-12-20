@@ -116,6 +116,7 @@ class MainActivity : FlutterActivity() {
     }
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        registerServiceVideoPreview(this, flutterEngine)
         DocumentPreviewChannel(this, flutterEngine.dartExecutor.binaryMessenger)
         callPermissions = CallMediaPermissions(this, flutterEngine.dartExecutor.binaryMessenger)
         serviceLocation = ServiceLocationChannel(this, flutterEngine.dartExecutor.binaryMessenger)

@@ -31,6 +31,23 @@ class DoctorLocationSync {
     await api.request('POST', path, body: point);
   }
 
+  Future<void> syncBookingLocation(String serviceRequestId) async {
+    if (_syncing) return;
+    _syncing = true;
+    try {
+      final state = await settings();
+      if (state['enabled'] != true || state['active'] != true) return;
+      final point = await capture();
+      await api.request(
+        'POST',
+        path,
+        body: {...point, 'serviceRequestId': serviceRequestId},
+      );
+    } finally {
+      _syncing = false;
+    }
+  }
+
   Future<void> syncOnOpen() async {
     if (_syncing) return;
     _syncing = true;

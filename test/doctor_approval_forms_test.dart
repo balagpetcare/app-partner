@@ -131,6 +131,18 @@ void main() {
     tester.testTextInput.hide();
     await tester.pumpAndSettle();
     expect(find.text('Dog certificate'), findsNothing);
+    final confirm = find.text(
+      'The selected previous documents apply to this species',
+    );
+    await tester.scrollUntilVisible(
+      confirm,
+      350,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await Scrollable.ensureVisible(tester.element(confirm), alignment: 0.5);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('confirm-reused-evidence')));
+    await tester.pumpAndSettle();
     final submit = find.text('Submit for review');
     await tester.scrollUntilVisible(
       submit,
@@ -241,7 +253,10 @@ void main() {
               image.dispose();
             });
           }
-          await tester.drag(find.byType(ListView), const Offset(0, -1200));
+          await tester.drag(
+            find.byType(SingleChildScrollView),
+            const Offset(0, -1200),
+          );
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
           await tester.scrollUntilVisible(

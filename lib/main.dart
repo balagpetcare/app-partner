@@ -5,10 +5,13 @@ import 'package:telemed_mobile/telemed_mobile.dart';
 
 import 'features/auth/partner_onboarding.dart';
 import 'core/network/partner_api.dart';
+import 'core/presence/presence_service.dart';
+import 'core/theme/partner_review_colors.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await PartnerRuntimeConfig.initialize();
+  await PresenceService.initialize();
   runApp(const PraniDoctorPartnerApp());
   unawaited(TelemedPush.initialize('com.pranidoctor.partner'));
 }
@@ -24,6 +27,7 @@ class PraniDoctorPartnerApp extends StatelessWidget {
     return ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
+      extensions: [PartnerReviewColors.forBrightness(brightness)],
       fontFamily: 'NotoSansBengali',
       inputDecorationTheme: const InputDecorationTheme(
         border: OutlineInputBorder(),
@@ -43,4 +47,3 @@ class PraniDoctorPartnerApp extends StatelessWidget {
     home: const PartnerOnboarding(),
   );
 }
-

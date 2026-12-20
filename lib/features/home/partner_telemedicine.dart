@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/network/partner_api.dart';
+import '../../core/presence/presence_service.dart';
 import 'doctor_schedule.dart';
 
 import 'package:telemed_mobile/telemed_mobile.dart';
@@ -36,10 +37,13 @@ class PartnerTelemedicine extends StatefulWidget {
 
 class _PartnerTelemedicineState extends State<PartnerTelemedicine> {
   List<Json> incoming = [], consultations = [], calls = [];
+  List<Json> tasks = [];
   bool loading = true, working = false, fetching = false;
+  bool? online;
   int selectedSection = 0;
   String? error;
   String? callError;
+  final search = TextEditingController();
   Timer? timer;
   String t(String bn, String en) => widget.english ? en : bn;
   Future<Json> api(String method, String path, [Json? body]) =>
@@ -57,6 +61,7 @@ class _PartnerTelemedicineState extends State<PartnerTelemedicine> {
 
   @override
   void dispose() {
+    search.dispose();
     timer?.cancel();
     super.dispose();
   }
@@ -75,24 +80,44 @@ class _PartnerTelemedicineState extends State<PartnerTelemedicine> {
         api('GET', '/instant/incoming'),
         api('GET', '/instant/mine?role=doctor'),
       ]);
+      bool? currentOnline;
+      try {
+        final presence = await widget.api.request('GET', '/api/mobile/partner/availability');
+        currentOnline = presence['online'] == true;
+      } catch (_) {}
       List<Json> incomingCalls = [];
       String? callsFailure;
       try {
         incomingCalls = rows(await api('GET', '/calls/incoming'), 'calls');
-      } catch (_) {
-        callsFailure = t(
-          'কলের তথ্য পাওয়া যাচ্ছে না।',
-          'Call information is unavailable.',
-        );
+      } catch (e) {
+        callsFailure =
+            friendlyTelemedError(e, widget.english) ??
+            t(
+              'কলের তথ্য পাওয়া যাচ্ছে না।',
+              'Call information is unavailable.',
+            );
       }
+      final active = rows(data[1], 'consultations').where((c) => c['status'] == 'IN_PROGRESS').toList();
+      final pending = await Future.wait(active.take(20).map((c) async {
+        try {
+          final state = await api('GET', '/service/${c['id']}/state');
+          if (state['canComplete'] == true && state['latestPrescription'] == null) {
+            return <String, dynamic>{'id': c['id'], 'label': t('প্রেসক্রিপশন বাকি', 'Prescription pending'),
+              'name': c['peerName'] ?? c['intakeAnimalType'] ?? ''};
+          }
+        } catch (_) {}
+        return null;
+      }));
       if (mounted) {
         setState(() {
           incoming = rows(data[0], 'consultations');
+          online = currentOnline;
           consultations = rows(
             data[1],
             'consultations',
           ).where((c) => c['status'] == 'IN_PROGRESS').toList();
           calls = incomingCalls;
+          tasks = pending.whereType<Json>().toList();
           callError = callsFailure;
           error = null;
         });
@@ -100,9 +125,14 @@ class _PartnerTelemedicineState extends State<PartnerTelemedicine> {
     } catch (e) {
       if (mounted) {
         setState(
-          () => error = e is ApiFailure
-              ? e.message
-              : t('টেলিমেডিসিন পাওয়া যাচ্ছে না।', 'Telemedicine unavailable.'),
+          () => error =
+              friendlyTelemedError(e, widget.english) ??
+              (e is ApiFailure
+                  ? e.message
+                  : t(
+                      'টেলিমেডিসিন পাওয়া যাচ্ছে না।',
+                      'Telemedicine unavailable.',
+                    )),
         );
       }
     } finally {
@@ -121,9 +151,11 @@ class _PartnerTelemedicineState extends State<PartnerTelemedicine> {
     try {
       await task();
     } catch (e) {
-      failure = e is ApiFailure
-          ? e.message
-          : t('কাজটি সম্পন্ন হয়নি।', 'Could not complete the action.');
+      failure =
+          friendlyTelemedError(e, widget.english) ??
+          (e is ApiFailure
+              ? e.message
+              : t('কাজটি সম্পন্ন হয়নি।', 'Could not complete the action.'));
     } finally {
       if (mounted) {
         setState(() => working = false);
@@ -144,6 +176,24 @@ class _PartnerTelemedicineState extends State<PartnerTelemedicine> {
           callId: id,
           video: video,
           accepted: true,
+        ),
+      ),
+    );
+  }
+
+  Future<void> openQuestionForm(
+    String consultationId, {
+    String? speciesCode,
+    String? speciesLabel,
+  }) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => TelemedQuestionnaireBuilderPage(
+          request: widget.api.telemedRequest,
+          english: widget.english,
+          consultationId: consultationId,
+          speciesCode: speciesCode,
+          speciesLabel: speciesLabel,
         ),
       ),
     );
@@ -214,8 +264,42 @@ class _PartnerTelemedicineState extends State<PartnerTelemedicine> {
     }
   }
 
+  Future<void> setOnline(bool value) => run(() async {
+    if (value) await PresenceService.requestPermissions();
+    await widget.api.request('PUT', '/api/mobile/partner/availability/online', body: {'online': value});
+    if (value) { await PresenceService.start(); } else { await PresenceService.stop(); }
+  });
+
+  Future<void> requestDetails(Json row) async {
+    final id = row['id'] as String;
+    final action = await Navigator.of(context).push<String>(MaterialPageRoute(builder: (route) =>
+      TelemedDoctorRequestDetail(english: widget.english, request: row,
+        onVideo: () => Navigator.pop(route, 'video'), onChat: () => Navigator.pop(route, 'chat'),
+        onDecline: () => Navigator.pop(route, 'decline'))));
+    if (!mounted) return;
+    if (action == 'video') await run(() => acceptAndCall(id, video: true));
+    if (action == 'chat') await run(() => acceptChat(id));
+    if (action == 'decline') await confirmDecline(id);
+  }
+
   @override
-  Widget build(BuildContext context) => RefreshIndicator(
+  Widget build(BuildContext context) {
+    if (selectedSection == 0 && !loading && error == null) {
+      return RefreshIndicator(onRefresh: load, child: TelemedDoctorDashboard(
+        english: widget.english, online: online == true, busy: working || online == null,
+        requests: incoming, activeCount: consultations.length,
+        tasks: tasks,
+        onTask: (r) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => TelemedPrescriptionPage(
+          request: widget.api.telemedRequest, english: widget.english, consultationId: r['id'] as String))),
+        onOnline: setOnline, onDetails: requestDetails,
+        onSection: (i) => setState(() => selectedSection = i),
+        onInbox: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => TelemedInbox(
+          request: widget.api.telemedRequest, download: widget.api.telemedDownload,
+          english: widget.english, isDoctor: true, mediaBaseUrl: widget.api.baseUrl))),
+        onAccept: (r) => run(() => acceptChat(r['id'] as String)),
+      ));
+    }
+    return RefreshIndicator(
     onRefresh: load,
     child: ListView(
       physics: const AlwaysScrollableScrollPhysics(),
@@ -248,29 +332,50 @@ class _PartnerTelemedicineState extends State<PartnerTelemedicine> {
                 avatar: Icon(section.$1, size: 18),
                 label: Text(section.$2),
                 selected: selectedSection == index,
+                showCheckmark: false,
+                side: BorderSide(
+                  color: selectedSection == index
+                      ? Theme.of(context).colorScheme.primary
+                      : Theme.of(context).colorScheme.outlineVariant,
+                ),
+                shape: const StadiumBorder(),
                 onSelected: (_) => setState(() => selectedSection = index),
               ),
           ],
         ),
         const SizedBox(height: 16),
-        if (selectedSection == 0 || selectedSection == 2)
-          OutlinedButton.icon(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => TelemedInbox(
-                  request: widget.api.telemedRequest,
-                  download: widget.api.telemedDownload,
-                  english: widget.english,
-                  isDoctor: true,
-                  mediaBaseUrl: widget.api.baseUrl,
-                ),
+        SearchBar(
+          controller: search,
+          hintText: t('রোগীর নাম খুঁজুন', 'Search patient name'),
+          leading: const Icon(Icons.search),
+          trailing: [
+            if (search.text.isNotEmpty)
+              IconButton(
+                tooltip: t('মুছুন', 'Clear'),
+                onPressed: () => setState(() => search.clear()),
+                icon: const Icon(Icons.clear),
+              ),
+          ],
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => TelemedInbox(
+                request: widget.api.telemedRequest,
+                download: widget.api.telemedDownload,
+                english: widget.english,
+                isDoctor: true,
+                mediaBaseUrl: widget.api.baseUrl,
               ),
             ),
-            icon: const Icon(Icons.forum_outlined),
-            label: Text(
-              t('বার্তা ও সেশন ইতিহাস', 'Messages and session history'),
-            ),
           ),
+          icon: const Icon(Icons.forum_outlined),
+          label: Text(
+            t('বার্তা ও সেশন ইতিহাস', 'Messages and session history'),
+          ),
+        ),
         if (selectedSection == 3)
           OutlinedButton.icon(
             onPressed: () => Navigator.of(context).push(
@@ -313,13 +418,40 @@ class _PartnerTelemedicineState extends State<PartnerTelemedicine> {
             ),
           ),
         if (error != null)
-          Card(
-            child: ListTile(
-              title: Text(error!),
-              trailing: IconButton(
-                onPressed: () => load(),
-                icon: const Icon(Icons.refresh),
+          Container(
+            margin: const EdgeInsets.only(bottom: 16),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.errorContainer,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: Theme.of(context).colorScheme.error
+                    .withValues(alpha: .35),
               ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.error_outline,
+                  color: Theme.of(context).colorScheme.onErrorContainer,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    error!,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.onErrorContainer,
+                      height: 1.5,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: t('আবার চেষ্টা করুন', 'Refresh'),
+                  onPressed: load,
+                  icon: const Icon(Icons.refresh),
+                ),
+              ],
             ),
           ),
         if (!loading &&
@@ -368,6 +500,9 @@ class _PartnerTelemedicineState extends State<PartnerTelemedicine> {
           for (final c in incoming)
             Card(
               color: Theme.of(context).colorScheme.surfaceContainerHigh,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
@@ -375,145 +510,243 @@ class _PartnerTelemedicineState extends State<PartnerTelemedicine> {
                   children: [
                     Row(
                       children: [
-                        Icon(
-                          Icons.notifications_active_outlined,
-                          color: Theme.of(context).colorScheme.primary,
+                        CircleAvatar(
+                          radius: 26,
+                          backgroundColor: Theme.of(context)
+                              .colorScheme
+                              .primaryContainer,
+                          foregroundColor: Theme.of(context)
+                              .colorScheme
+                              .onPrimaryContainer,
+                          child: Text(
+                            (c['peerName']?.toString().trim() ?? '').isEmpty
+                                ? '?'
+                                : c['peerName']
+                                      .toString()
+                                      .trim()[0]
+                                      .toUpperCase(),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 22,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                c['peerName']?.toString() ??
+                                    t('গ্রাহক', 'Customer'),
+                                style: Theme.of(context).textTheme.titleMedium
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: [
+                                  if ((c['intakeAnimalType']?.toString() ?? '')
+                                      .isNotEmpty)
+                                    Chip(
+                                      label: Text(
+                                        c['intakeAnimalType'].toString(),
+                                      ),
+                                    ),
+                                  if ((c['intakeProblem']?.toString() ?? '')
+                                      .isNotEmpty)
+                                    Chip(
+                                      label: Text(
+                                        c['intakeProblem'].toString(),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (c['respondBy'] is String)
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .tertiaryContainer,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                              child: TelemedResponseCountdown(
+                                deadline: DateTime.tryParse(
+                                  c['respondBy'] as String,
+                                ),
+                                english: widget.english,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            onPressed: working
+                                ? null
+                                : () =>
+                                      run(() => acceptChat(c['id'] as String)),
+                            icon: const Icon(Icons.chat_outlined),
+                            label: Text(t('চ্যাট', 'Chat')),
+                          ),
                         ),
                         const SizedBox(width: 8),
                         Expanded(
-                          child: Text(
-                            t(
-                              'জরুরি পরামর্শের অনুরোধ',
-                              'Emergency consultation request',
-                            ),
-                            style: Theme.of(context).textTheme.titleLarge,
+                          child: FilledButton.tonalIcon(
+                            onPressed: working
+                                ? null
+                                : () => run(
+                                    () => acceptAndCall(
+                                      c['id'] as String,
+                                      video: false,
+                                    ),
+                                  ),
+                            icon: const Icon(Icons.call_outlined),
+                            label: Text(t('অডিও', 'Audio')),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: working
+                                ? null
+                                : () => run(
+                                    () => acceptAndCall(
+                                      c['id'] as String,
+                                      video: true,
+                                    ),
+                                  ),
+                            icon: const Icon(Icons.videocam_outlined),
+                            label: Text(t('ভিডিও', 'Video')),
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 12),
-                    Text(
-                      c['peerName']?.toString() ?? t('গ্রাহক', 'Customer'),
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    if ((c['intakeAnimalType']?.toString() ?? '').isNotEmpty)
-                      Text(c['intakeAnimalType'].toString()),
-                    if ((c['intakeProblem']?.toString() ?? '').isNotEmpty)
-                      Text(c['intakeProblem'].toString()),
-                    if (c['respondBy'] is String)
-                      TelemedResponseCountdown(
-                        deadline: DateTime.tryParse(c['respondBy'] as String),
-                        english: widget.english,
+                    Align(
+                      alignment: Alignment.center,
+                      child: TextButton(
+                        onPressed: working
+                            ? null
+                            : () => confirmDecline(c['id'] as String),
+                        child: Text(
+                          t('অনুরোধ প্রত্যাখ্যান করুন', 'Decline request'),
+                        ),
                       ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: working
-                              ? null
-                              : () => run(() => acceptChat(c['id'] as String)),
-                          icon: const Icon(Icons.chat_outlined),
-                          label: Text(t('গ্রহণ ও চ্যাট', 'Accept and chat')),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: working
-                              ? null
-                              : () => run(
-                                  () => acceptAndCall(
-                                    c['id'] as String,
-                                    video: false,
-                                  ),
-                                ),
-                          icon: const Icon(Icons.call_outlined),
-                          label: Text(
-                            t('গ্রহণ ও অডিও কল', 'Accept and audio call'),
-                          ),
-                        ),
-                        FilledButton.icon(
-                          onPressed: working
-                              ? null
-                              : () => run(
-                                  () => acceptAndCall(
-                                    c['id'] as String,
-                                    video: true,
-                                  ),
-                                ),
-                          icon: const Icon(Icons.videocam_outlined),
-                          label: Text(
-                            t('গ্রহণ ও ভিডিও কল', 'Accept and video call'),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: working
-                              ? null
-                              : () => confirmDecline(c['id'] as String),
-                          child: Text(t('প্রত্যাখ্যান', 'Decline')),
-                        ),
-                      ],
                     ),
                   ],
                 ),
               ),
             ),
         if (selectedSection == 0 || selectedSection == 2)
-          for (final c in consultations)
+          for (final c in consultations.where((c) {
+            final query = search.text.trim().toLowerCase();
+            return query.isEmpty ||
+                (c['peerName']?.toString().toLowerCase().contains(query) ??
+                    false);
+          }))
             Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      (c['peerName']?.toString().trim() ?? '').isNotEmpty
-                          ? c['peerName'].toString()
-                          : t('চলমান পরামর্শ', 'Active consultation'),
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                    if ((c['intakeProblem']?.toString().trim() ?? '')
-                        .isNotEmpty)
-                      Text(c['intakeProblem'].toString()),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      children: [
-                        IconButton(
-                          onPressed: working
-                              ? null
-                              : () => run(
-                                  () => openConsultationChat(
-                                    context,
-                                    request: widget.api.telemedRequest,
-                                    download: widget.api.telemedDownload,
-                                    english: widget.english,
-                                    consultationId: c['id'] as String,
+              color: Theme.of(context).colorScheme.surfaceContainerHigh,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: working
+                    ? null
+                    : () => run(
+                        () => openConsultationChat(
+                          context,
+                          request: widget.api.telemedRequest,
+                          download: widget.api.telemedDownload,
+                          english: widget.english,
+                          consultationId: c['id'] as String,
+                        ),
+                      ),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 24,
+                        backgroundColor: Theme.of(context)
+                            .colorScheme
+                            .primaryContainer,
+                        foregroundColor: Theme.of(context)
+                            .colorScheme
+                            .onPrimaryContainer,
+                        child: Text(
+                          (c['peerName']?.toString().trim().isNotEmpty == true
+                                  ? c['peerName'].toString().trim()[0]
+                                  : '?')
+                              .toUpperCase(),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              c['peerName']?.toString() ?? t('রোগী', 'Patient'),
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 4),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              children: [
+                                if ((c['intakeAnimalType']?.toString() ?? '')
+                                    .isNotEmpty)
+                                  Chip(
+                                    label: Text(
+                                      c['intakeAnimalType'].toString(),
+                                    ),
                                   ),
-                                ),
-                          tooltip: t('চ্যাট খুলুন', 'Open chat'),
-                          icon: const Icon(Icons.chat_outlined),
+                                if ((c['intakeProblem']?.toString() ?? '')
+                                    .isNotEmpty)
+                                  Chip(
+                                    label: Text(c['intakeProblem'].toString()),
+                                  ),
+                              ],
+                            ),
+                            Text(
+                              t(
+                                'চলমান পরামর্শ · এখন',
+                                'Active consultation · Now',
+                              ),
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                            ),
+                          ],
                         ),
-                        IconButton(
-                          onPressed: working
-                              ? null
-                              : () => run(
-                                  () => start(c['id'] as String, video: false),
-                                ),
-                          tooltip: t('অডিও কল শুরু', 'Start audio call'),
-                          icon: const Icon(Icons.call_outlined),
-                        ),
-                        IconButton(
-                          onPressed: working
-                              ? null
-                              : () => run(() => start(c['id'] as String)),
-                          tooltip: t('ভিডিও কল শুরু', 'Start video call'),
-                          icon: const Icon(Icons.videocam),
-                        ),
-                      ],
-                    ),
-                  ],
+                      ),
+                      Icon(
+                        Icons.forum_outlined,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
       ],
     ),
   );
+  }
 }

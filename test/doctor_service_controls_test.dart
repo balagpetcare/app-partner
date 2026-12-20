@@ -52,6 +52,15 @@ class _Api extends PartnerApi {
             'approval': 'PENDING',
             'isActive': false,
           },
+          {
+            'id': 's3',
+            'title': 'Blocked service',
+            'mode': 'ONLINE_CONSULTATION',
+            'species': ['cat'],
+            'approval': 'APPROVED',
+            'isActive': false,
+            'adminHidden': true,
+          },
         ],
       };
     }
@@ -105,13 +114,17 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final switches = find.byType(SwitchListTile);
-    expect(switches, findsNWidgets(2));
-    await tester.tap(find.byType(Switch).first);
+    final switches = find.byType(Switch);
+    expect(switches, findsNWidgets(3));
+    await tester.tap(switches.first);
     await tester.pumpAndSettle();
     expect(api.changed, endsWith('/services/s1'));
     expect(api.active, false);
-    expect(tester.widget<SwitchListTile>(switches.last).onChanged, isNull);
+    await tester.tap(switches.first);
+    await tester.pumpAndSettle();
+    expect(api.active, true);
+    expect(tester.widget<Switch>(switches.at(1)).onChanged, isNull);
+    expect(tester.widget<Switch>(switches.last).onChanged, isNull);
   });
 
   testWidgets('uploaded image opens in private preview', (tester) async {

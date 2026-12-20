@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/network/partner_api.dart';
 import '../../core/location/doctor_location_sync.dart';
+import '../../core/presence/presence_service.dart';
 import '../auth/partner_video_call.dart';
 import '../auth/doctor_verification_page.dart';
 import 'partner_telemedicine.dart';
@@ -47,15 +48,28 @@ class _PartnerDashboardState extends State<PartnerDashboard>
     TelemedPush.openNotificationId.value = null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(openPraniNotification(context: context, id: id, english: widget.english,
-        fetch: (id) => widget.api.request('GET', '/api/mobile/partner/notifications/${Uri.encodeComponent(id)}'),
-        markRead: (id) async {
-          await widget.api.request('POST', '/api/mobile/partner/notifications/${Uri.encodeComponent(id)}/read');
-          if (mounted) await load();
-        }));
+      unawaited(
+        openPraniNotification(
+          context: context,
+          id: id,
+          english: widget.english,
+          fetch: (id) => widget.api.request(
+            'GET',
+            '/api/mobile/partner/notifications/${Uri.encodeComponent(id)}',
+          ),
+          markRead: (id) async {
+            await widget.api.request(
+              'POST',
+              '/api/mobile/partner/notifications/${Uri.encodeComponent(id)}/read',
+            );
+            if (mounted) await load();
+          },
+        ),
+      );
     });
     WidgetsBinding.instance.ensureVisualUpdate();
   }
+
   int index = 0;
   Json metrics = {}, availability = {};
   bool loading = true, changing = false;
@@ -162,6 +176,9 @@ class _PartnerDashboardState extends State<PartnerDashboard>
           availability = current;
         });
       }
+      if (current['online'] == true) {
+        unawaited(PresenceService.start());
+      }
       if (current['profileActive'] == true) {
         final overview = await get('/dashboard');
         if (mounted) setState(() => metrics = overview);
@@ -192,11 +209,17 @@ class _PartnerDashboardState extends State<PartnerDashboard>
       error = null;
     });
     try {
+      if (value) await PresenceService.requestPermissions();
       await widget.api.request(
         'PUT',
         '/api/mobile/partner/availability/online',
         body: {'online': value},
       );
+      if (value) {
+        await PresenceService.start();
+      } else {
+        await PresenceService.stop();
+      }
       await load();
     } catch (e) {
       if (mounted) {
@@ -295,12 +318,15 @@ class _PartnerDashboardState extends State<PartnerDashboard>
           api: widget.api,
           english: widget.english,
           openDocuments: () => destination = 'documents',
+          openDocument: (type) => destination = 'document:$type',
           openSection: (section) => destination = section,
         ),
       ),
     );
     if (!mounted || destination == null) return;
-    if (destination == 'documents') {
+    if (destination!.startsWith('document:')) {
+      widget.openDocuments(destination!.substring(9));
+    } else if (destination == 'documents') {
       widget.openDocuments();
     } else {
       await widget.openSection(destination!);
@@ -383,18 +409,32 @@ class _PartnerDashboardState extends State<PartnerDashboard>
             ),
           if (hasProfile)
             Card(
-              color: scheme.primaryContainer,
+              margin: const EdgeInsets.only(top: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
+              color: scheme.surfaceContainerHigh,
               child: SwitchListTile(
                 title: Text(
                   availability['online'] == true
                       ? t('অনলাইন', 'Online')
                       : t('অফলাইন', 'Offline'),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
                 subtitle: Text(
                   t(
                     'অনলাইন হলে নতুন সেবার অনুরোধ পাবেন।',
                     'Go online to receive service requests.',
                   ),
+                ),
+                secondary: CircleAvatar(
+                  backgroundColor: availability['online'] == true
+                      ? scheme.primaryContainer
+                      : scheme.surfaceContainerHighest,
+                  foregroundColor: availability['online'] == true
+                      ? scheme.onPrimaryContainer
+                      : scheme.onSurfaceVariant,
+                  child: const Icon(Icons.wifi_tethering_outlined),
                 ),
                 value: availability['online'] == true,
                 onChanged: loading || changing || error != null ? null : online,
@@ -423,14 +463,31 @@ class _PartnerDashboardState extends State<PartnerDashboard>
                 ),
           if (loading || changing) const LinearProgressIndicator(),
           if (error != null)
-            Card(
-              child: ListTile(
-                title: Text(error!),
-                trailing: IconButton(
-                  onPressed: load,
-                  icon: const Icon(Icons.refresh),
-                  tooltip: t('আবার চেষ্টা', 'Retry'),
-                ),
+            Container(
+              margin: const EdgeInsets.only(top: 12),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: scheme.errorContainer,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: scheme.error.withValues(alpha: .35)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.error_outline, color: scheme.onErrorContainer),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      error!,
+                      style: TextStyle(color: scheme.onErrorContainer),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: load,
+                    icon: const Icon(Icons.refresh),
+                    tooltip: t('আবার চেষ্টা', 'Retry'),
+                  ),
+                ],
               ),
             ),
           if (hasProfile) ...[
@@ -608,8 +665,13 @@ class _PartnerDashboardState extends State<PartnerDashboard>
                           'catalog': t('সেবা ক্যাটালগ', 'Service catalog'),
                         if (widget.summary['primaryRole'] == 'DOCTOR')
                           'approvals': t(
-                            'প্রজাতি ও জরুরি অনুমোদন',
-                            'Species and emergency approvals',
+                            'প্রজাতির অনুমোদন',
+                            'Species approvals',
+                          ),
+                        if (widget.summary['primaryRole'] == 'DOCTOR')
+                          'emergency_approval': t(
+                            'জরুরি সেবার অনুমোদন',
+                            'Emergency approval',
                           ),
                         if (widget.summary['primaryRole'] == 'DOCTOR')
                           'service_controls': t(
@@ -731,15 +793,22 @@ class _PartnerDashboardState extends State<PartnerDashboard>
                     if (widget.summary['primaryRole'] == 'DOCTOR')
                       link(
                         Icons.verified_outlined,
-                        t(
-                          'প্রজাতি ও জরুরি অনুমোদন',
-                          'Species and emergency approvals',
-                        ),
+                        t('প্রজাতির অনুমোদন', 'Species approvals'),
                         t(
                           'আবেদন ও যাচাইয়ের অবস্থা',
                           'Applications and review status',
                         ),
                         () => widget.openSection('approvals'),
+                      ),
+                    if (widget.summary['primaryRole'] == 'DOCTOR')
+                      link(
+                        Icons.bolt_outlined,
+                        t('জরুরি সেবার অনুমোদন', 'Emergency approval'),
+                        t(
+                          'জরুরি সেবার আবেদন ও যাচাই',
+                          'Apply for and review emergency approval',
+                        ),
+                        () => widget.openSection('emergency_approval'),
                       ),
                     if (widget.summary['primaryRole'] == 'DOCTOR')
                       link(
@@ -924,15 +993,34 @@ class _PartnerNotificationsState extends State<PartnerNotifications> {
                           english: widget.english,
                           onOpen: () async {
                             final n = PraniNotification.fromJson(raw);
-                            await Navigator.of(context).push(MaterialPageRoute<void>(
-                              builder: (_) => PraniNotificationDetail(item: n, english: widget.english),
-                            ));
+                            await Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => PraniNotificationDetail(
+                                  item: n,
+                                  english: widget.english,
+                                ),
+                              ),
+                            );
                             if (!mounted || n.read || n.id.isEmpty) return;
                             try {
-                              await widget.api.request('POST', '/api/mobile/partner/notifications/${Uri.encodeComponent(n.id)}/read');
+                              await widget.api.request(
+                                'POST',
+                                '/api/mobile/partner/notifications/${Uri.encodeComponent(n.id)}/read',
+                              );
                               if (mounted) await load();
                             } catch (_) {
-                              if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t('পড়া হিসেবে চিহ্নিত করা যায়নি।', 'Could not mark as read.'))));
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      t(
+                                        'পড়া হিসেবে চিহ্নিত করা যায়নি।',
+                                        'Could not mark as read.',
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }
                             }
                           },
                         ),

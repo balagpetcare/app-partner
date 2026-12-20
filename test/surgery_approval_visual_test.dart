@@ -28,6 +28,20 @@ class _Api extends PartnerApi {
             'dog': {'status': 'PENDING_VERIFICATION'},
           },
         },
+        'animals': [
+          {
+            'bookingSpecies': 'cat',
+            'imageKey': 'cat',
+            'labelBn': 'বিড়াল',
+            'labelEn': 'Cat',
+          },
+          {
+            'bookingSpecies': 'dog',
+            'imageKey': 'dog',
+            'labelBn': 'কুকুর',
+            'labelEn': 'Dog',
+          },
+        ],
       };
     }
     if (path.endsWith('/services')) {
@@ -81,7 +95,7 @@ void main() {
                 api: _Api(),
                 english: english,
                 role: 'DOCTOR',
-                section: 'services',
+                section: 'approvals',
                 openDocuments: () {},
               ),
             ),
@@ -154,11 +168,15 @@ void main() {
                 api: _Api(),
                 english: english,
                 role: 'DOCTOR',
-                section: 'services',
+                section: 'catalog',
                 openDocuments: () {},
               ),
             ),
           );
+          await tester.pumpAndSettle();
+          final group = find.text(english ? 'Cattle and goats' : 'গরু ও ছাগল');
+          await tester.ensureVisible(group);
+          await tester.tap(group);
           await tester.pumpAndSettle();
           final service = find.text('গরুর অপারেশন');
           await tester.scrollUntilVisible(

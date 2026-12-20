@@ -1,6 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/network/partner_api.dart';
+import '../../core/theme/partner_review_colors.dart';
+import 'document_preview.dart';
+import 'document_status_tile.dart';
+import 'partner_document_sections.dart';
 
 class DoctorVerificationPage extends StatefulWidget {
   const DoctorVerificationPage({
@@ -9,10 +13,12 @@ class DoctorVerificationPage extends StatefulWidget {
     required this.english,
     required this.openDocuments,
     required this.openSection,
+    this.openDocument,
   });
   final PartnerApi api;
   final bool english;
   final VoidCallback openDocuments;
+  final ValueChanged<String>? openDocument;
   final void Function(String) openSection;
   @override
   State<DoctorVerificationPage> createState() => _DoctorVerificationPageState();
@@ -99,9 +105,31 @@ class _DoctorVerificationPageState extends State<DoctorVerificationPage> {
     }
   }
 
+  void preview(Map document) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => PartnerDocumentPreview(
+          api: widget.api,
+          document: document,
+          english: widget.english,
+        ),
+      ),
+    );
+  }
+
+  void openDocument(String type) {
+    Navigator.of(context).pop();
+    if (widget.openDocument != null) {
+      widget.openDocument!(type);
+    } else {
+      widget.openDocuments();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final reviewColors = PartnerReviewColors.of(context);
     final checklist = (role['checklist'] as List? ?? []).whereType<Map>();
     final docs = (role['documents'] as List? ?? []).whereType<Map>();
     return Scaffold(
@@ -131,9 +159,27 @@ class _DoctorVerificationPageState extends State<DoctorVerificationPage> {
                           style: theme.textTheme.headlineMedium,
                         ),
                         const SizedBox(height: 8),
-                        Text(
-                          status(role['providerStatus']),
-                          style: theme.textTheme.titleMedium,
+                        const SizedBox(height: 12),
+                        Card(
+                          child: ListTile(
+                            leading: Icon(
+                              Icons.verified_user_outlined,
+                              color: reviewColors.forState(
+                                role['providerStatus'],
+                              ),
+                            ),
+                            title: Text(
+                              t('পেশাগত অনুমোদন', 'Professional approval'),
+                            ),
+                            subtitle: Text(
+                              status(role['providerStatus']),
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: reviewColors.forState(
+                                  role['providerStatus'],
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
                         const SizedBox(height: 24),
                         Text(
@@ -147,38 +193,56 @@ class _DoctorVerificationPageState extends State<DoctorVerificationPage> {
                         for (final item in checklist.where(
                           (i) => i['required'] == true,
                         ))
-                          Card(
-                            child: ListTile(
-                              leading: Icon(
-                                item['state'] == 'APPROVED'
-                                    ? Icons.verified_outlined
-                                    : Icons.description_outlined,
-                              ),
-                              title: Text(label(item)),
-                              subtitle: Text(
-                                [
-                                  status(item['state']),
-                                  ...docs
+                          Builder(
+                            builder: (context) {
+                              final matching = docs.where(
+                                (d) => d['type'] == item['type'],
+                              );
+                              final requested = matching
+                                  .where((d) => d['awaitingReupload'] == true)
+                                  .firstOrNull;
+                              final document =
+                                  requested ??
+                                  matching
                                       .where(
                                         (d) =>
-                                            d['type'] == item['type'] &&
-                                            d['reviewNote'] != null,
+                                            d['reviewStatus'] == item['state'],
                                       )
-                                      .map((d) => d['reviewNote'].toString()),
-                                ].join('\n'),
-                              ),
-                            ),
+                                      .firstOrNull ??
+                                  matching.firstOrNull;
+                              final state = item['state'];
+                              return DocumentStatusTile(
+                                title: partnerDocumentName(
+                                  item['type'].toString(),
+                                  widget.english,
+                                  item['labelBn']?.toString(),
+                                ),
+                                state: requested != null ? 'REJECTED' : state,
+                                english: widget.english,
+                                icon: item['type'] == 'SELFIE'
+                                    ? Icons.face_outlined
+                                    : Icons.description_outlined,
+                                note: document?['reviewNote']?.toString(),
+                                onPreview: document?['fileId'] is String
+                                    ? () => preview(document!)
+                                    : null,
+                                onNext:
+                                    requested == null &&
+                                        (state == 'APPROVED' ||
+                                            state == 'PENDING_REVIEW')
+                                    ? null
+                                    : () =>
+                                          openDocument(item['type'] as String),
+                              );
+                            },
                           ),
-                        FilledButton.icon(
-                          onPressed: () => open('documents'),
-                          icon: const Icon(Icons.upload_outlined),
-                          label: Text(
+                        if (checklist.isEmpty)
+                          Text(
                             t(
-                              'নথি দেখুন বা জমা দিন',
-                              'View or submit documents',
+                              'নথির তালিকা পাওয়া যায়নি।',
+                              'No document checklist available.',
                             ),
                           ),
-                        ),
                         const SizedBox(height: 24),
                         Text(
                           t('কাজের অনুমোদন', 'Practice permissions'),
@@ -190,7 +254,12 @@ class _DoctorVerificationPageState extends State<DoctorVerificationPage> {
                               Icons.medical_services_outlined,
                             ),
                             title: Text(item['title']?.toString() ?? ''),
-                            subtitle: Text(status(item['approval'])),
+                            subtitle: Text(
+                              status(item['approval']),
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: reviewColors.forState(item['approval']),
+                              ),
+                            ),
                             onTap: () => open('services'),
                           ),
                         for (final item in bases)

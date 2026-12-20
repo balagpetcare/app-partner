@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../auth/partner_document_sections.dart';
+import '../../core/theme/partner_review_colors.dart';
 
 class PartnerReadinessPage extends StatelessWidget {
   const PartnerReadinessPage({
@@ -58,6 +59,7 @@ class PartnerReadinessPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final reviewColors = PartnerReviewColors.of(context);
     return Scaffold(
       appBar: AppBar(
         title: Text(t('অনলাইন হওয়ার প্রস্তুতি', 'Online preparation')),
@@ -108,7 +110,9 @@ class PartnerReadinessPage extends StatelessWidget {
                           ListTile(
                             leading: Icon(
                               detail(code).$3,
-                              color: theme.colorScheme.primary,
+                              color: code == 'VERIFICATION'
+                                  ? reviewColors.pending
+                                  : reviewColors.missing,
                             ),
                             title: Text(detail(code).$1),
                             subtitle: Text(detail(code).$2),

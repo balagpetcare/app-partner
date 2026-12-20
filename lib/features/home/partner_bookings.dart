@@ -1,5 +1,9 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:async';
 
+import 'package:material_ui/material_ui.dart';
+import 'package:telemed_mobile/telemed_mobile.dart';
+
+import '../../core/location/doctor_location_sync.dart';
 import '../../core/network/partner_api.dart';
 import 'partner_telemedicine.dart';
 
@@ -136,8 +140,20 @@ class _PartnerBookingsState extends State<PartnerBookings> {
                       ),
                     for (final b in bookings)
                       Card(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                        ),
                         child: ListTile(
-                          leading: const Icon(Icons.event_note_outlined),
+                          leading: CircleAvatar(
+                            backgroundColor: Theme.of(context)
+                                .colorScheme
+                                .primaryContainer,
+                            foregroundColor: Theme.of(context)
+                                .colorScheme
+                                .onPrimaryContainer,
+                            child: const Icon(Icons.event_note_outlined),
+                          ),
                           title: Text(b['serviceTitle']?.toString() ?? ''),
                           subtitle: Text(
                             '${b['customerName'] ?? ''} · ${bookingStatus(b['status'] as String?, widget.english)}',
@@ -169,10 +185,43 @@ class PartnerBookingDetail extends StatefulWidget {
 }
 
 class _PartnerBookingDetailState extends State<PartnerBookingDetail> {
+  Timer? _locationTimer;
   bool busy = false;
   String? error;
   String t(String bn, String en) => widget.english ? en : bn;
   String get id => widget.booking['id'] as String;
+  @override
+  void initState() {
+    super.initState();
+    _syncBookingLocation();
+    _locationTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => _syncBookingLocation(),
+    );
+  }
+
+  Future<void> _syncBookingLocation() async {
+    if (!mounted ||
+        ![
+          'ACCEPTED',
+          'ASSIGNED',
+          'IN_PROGRESS',
+        ].contains(widget.booking['status'])) {
+      return;
+    }
+    try {
+      await DoctorLocationSync(widget.api).syncBookingLocation(id);
+    } catch (_) {
+      // Location failure must not block booking actions.
+    }
+  }
+
+  @override
+  void dispose() {
+    _locationTimer?.cancel();
+    super.dispose();
+  }
+
   Future<void> action(String name, [Json? body]) async {
     if (busy) return;
     setState(() {
@@ -262,9 +311,11 @@ class _PartnerBookingDetailState extends State<PartnerBookingDetail> {
     } catch (e) {
       if (mounted) {
         setState(
-          () => error = e is ApiFailure
-              ? e.message
-              : t('কল শুরু করা যায়নি।', 'Could not start call.'),
+          () => error =
+              friendlyTelemedError(e, widget.english) ??
+              (e is ApiFailure
+                  ? e.message
+                  : t('কল শুরু করা যায়নি।', 'Could not start call.')),
         );
       }
     } finally {
@@ -284,26 +335,72 @@ class _PartnerBookingDetailState extends State<PartnerBookingDetail> {
             b['serviceTitle']?.toString() ?? '',
             style: Theme.of(context).textTheme.headlineMedium,
           ),
-          for (final f in {
-            'customerName': t('গ্রাহক', 'Customer'),
-            'animalName': t('প্রাণী', 'Animal'),
-            'species': t('শ্রেণি', 'Species'),
-            'problem': t('সমস্যা', 'Problem'),
-            'status': t('স্ট্যাটাস', 'Status'),
-          }.entries)
-            if (b[f.key] != null)
-              ListTile(
-                title: Text(f.value),
-                subtitle: Text(
-                  f.key == 'status'
-                      ? bookingStatus(b['status'] as String?, widget.english)
-                      : b[f.key].toString(),
+          const SizedBox(height: 12),
+          Card(
+            margin: EdgeInsets.zero,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Column(
+                children: [
+                  for (final f in {
+                    'customerName': t('গ্রাহক', 'Customer'),
+                    'animalName': t('প্রাণী', 'Animal'),
+                    'species': t('শ্রেণি', 'Species'),
+                    'problem': t('সমস্যা', 'Problem'),
+                    'status': t('স্ট্যাটাস', 'Status'),
+                  }.entries)
+                    if (b[f.key] != null)
+                      ListTile(
+                        leading: const CircleAvatar(
+                          radius: 18,
+                          child: Icon(Icons.info_outline, size: 18),
+                        ),
+                        title: Text(f.value),
+                        subtitle: Text(
+                          f.key == 'status'
+                              ? bookingStatus(
+                                  b['status'] as String?,
+                                  widget.english,
+                                )
+                              : b[f.key].toString(),
+                        ),
+                      ),
+                ],
+              ),
+            ),
+          ),
+          if (error != null)
+            Container(
+              margin: const EdgeInsets.only(bottom: 16),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.errorContainer,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: Theme.of(context).colorScheme.error
+                      .withValues(alpha: .35),
                 ),
               ),
-          if (error != null)
-            Text(
-              error!,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.error_outline,
+                    color: Theme.of(context).colorScheme.onErrorContainer,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      error!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onErrorContainer,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           if (b['status'] == 'PENDING') ...[
             FilledButton(

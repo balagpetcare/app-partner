@@ -10,6 +10,7 @@ import 'package:pranidoctor_partner/core/network/partner_api.dart';
 import 'package:pranidoctor_partner/features/auth/doctor_verification_page.dart';
 import 'package:pranidoctor_partner/features/auth/photo_review.dart';
 import 'package:pranidoctor_partner/main.dart';
+import 'package:telemed_mobile/telemed_mobile.dart' show ImageCropEditor;
 
 class _VerificationApi extends PartnerApi {
   @override
@@ -123,7 +124,7 @@ void main() {
           tester.view.physicalSize = Size(width.toDouble(), 900);
           addTearDown(tester.view.resetPhysicalSize);
           addTearDown(tester.view.resetDevicePixelRatio);
-          final image = await tester.runAsync(() async {
+          final bytes = await tester.runAsync(() async {
             final recorder = ui.PictureRecorder();
             final canvas = Canvas(recorder);
             canvas.drawRect(
@@ -137,31 +138,38 @@ void main() {
             final picture = recorder.endRecording();
             final image = await picture.toImage(800, 600);
             picture.dispose();
-            return image;
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            image.dispose();
+            return data!.buffer.asUint8List();
           });
           final key = GlobalKey();
-          await tester.pumpWidget(
-            RepaintBoundary(
-              key: key,
-              child: MaterialApp(
-                debugShowCheckedModeBanner: false,
-                theme: const PraniDoctorPartnerApp().theme(brightness),
-                builder: (context, child) => MediaQuery(
-                  data: MediaQuery.of(
-                    context,
-                  ).copyWith(textScaler: TextScaler.linear(english ? 1 : 1.3)),
-                  child: child!,
-                ),
-                home: PhotoReview(
-                  image: image!,
-                  aspectRatio: 1,
-                  english: english,
+          // ImageCropEditor decodes the PNG bytes with the real Skia codec,
+          // which needs a genuine event loop turn (not fake-async) to settle
+          // — the same reason the PNG encoding above runs inside runAsync.
+          await tester.runAsync(() async {
+            await tester.pumpWidget(
+              RepaintBoundary(
+                key: key,
+                child: MaterialApp(
+                  debugShowCheckedModeBanner: false,
+                  theme: const PraniDoctorPartnerApp().theme(brightness),
+                  builder: (context, child) => MediaQuery(
+                    data: MediaQuery.of(
+                      context,
+                    ).copyWith(textScaler: TextScaler.linear(english ? 1 : 1.3)),
+                    child: child!,
+                  ),
+                  home: PhotoReview(
+                    bytes: bytes!,
+                    aspectRatio: 1,
+                    english: english,
+                  ),
                 ),
               ),
-            ),
-          );
-          await tester.pumpAndSettle();
-          expect(find.byType(Slider), findsOneWidget);
+            );
+            await tester.pumpAndSettle();
+          });
+          expect(find.byType(ImageCropEditor), findsOneWidget);
           expect(tester.takeException(), isNull);
           if (const bool.fromEnvironment('PD_CAPTURE_VISUALS')) {
             await tester.runAsync(() async {
@@ -181,7 +189,6 @@ void main() {
             });
           }
           await tester.pumpWidget(const SizedBox());
-          image.dispose();
         });
       }
     }

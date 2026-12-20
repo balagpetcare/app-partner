@@ -51,9 +51,10 @@ class PartnerRuntimeConfig {
 }
 
 class ApiFailure implements Exception {
-  const ApiFailure(this.message, {this.status = 0});
+  const ApiFailure(this.message, {this.status = 0, this.code});
   final String message;
   final int status;
+  final String? code;
 }
 
 class PartnerApi {
@@ -282,7 +283,11 @@ class PartnerApi {
           HttpHeaders.contentTypeHeader,
           'multipart/form-data; boundary=$boundary',
         );
-        final fields = path == '/api/mobile/partner/public-profile/media'
+        final fields =
+            RegExp(r'^/api/mobile/partner/services/[^/]+/images(?:/[^/]+)?$')
+                .hasMatch(path)
+            ? <String, String>{}
+            : path == '/api/mobile/partner/public-profile/media'
             ? {'kind': type!}
             : {
                 'role': role!,
@@ -334,18 +339,23 @@ class PartnerApi {
       if (decoded is! Map) throw const ApiFailure('Invalid server response');
       if (path.startsWith('/api/telemed/')) {
         if (response.statusCode < 200 || response.statusCode >= 300) {
+          // Telemed routes reply flat: { error: 'CODE', message: '...' }.
+          final errorField = decoded['error'];
           throw ApiFailure(
             decoded['message']?.toString() ??
-                decoded['error']?.toString() ??
+                (errorField is String ? errorField : null) ??
                 'Telemedicine request failed',
             status: response.statusCode,
+            code: errorField is String ? errorField : null,
           );
         }
         return Json.from(decoded);
       }
       if (response.statusCode < 200 ||
           response.statusCode >= 300 ||
-          decoded['ok'] != true) {
+          (path.startsWith('/api/media/')
+              ? decoded['success'] != true
+              : decoded['ok'] != true)) {
         final error = decoded['error'];
         throw ApiFailure(
           error is Map

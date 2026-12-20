@@ -1,13 +1,18 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:telemed_mobile/telemed_mobile.dart' show openServiceVideo;
 
 import '../../core/network/partner_api.dart';
+import 'animal_artwork.dart';
 import 'partner_area_picker.dart';
 import 'doctor_service_base.dart';
 import 'doctor_approval_forms.dart';
 import 'pet_application_status.dart';
+import 'pet_batch_application.dart';
 import 'photo_review.dart';
 import 'professional_profile_overview.dart';
+import 'service_configuration.dart';
+import 'service_media_manager.dart';
 
 class PartnerWorkspace extends StatefulWidget {
   const PartnerWorkspace({
@@ -30,6 +35,7 @@ class PartnerWorkspace extends StatefulWidget {
 class _PartnerWorkspaceState extends State<PartnerWorkspace> {
   Json profile = {}, area = {}, services = {}, availability = {}, petTrack = {};
   List<Json> petAnimals = [];
+  String petSpeciesQuery = '';
   Json emergencyView = {};
   bool loading = true, busy = false;
   String categoryFilter = 'ALL', animalFilter = 'ALL';
@@ -57,6 +63,11 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
       });
     }
     try {
+      if (widget.section == 'emergency_approval') {
+        final result = await get('/doctor/emergency-review');
+        if (mounted) setState(() => emergencyView = result);
+        return;
+      }
       if (widget.section == 'profile' ||
           widget.section.startsWith('profile_')) {
         final result = await get('/public-profile');
@@ -71,13 +82,9 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
         if (widget.role == 'DOCTOR' &&
             (showServices || widget.section == 'approvals'))
           get('/doctor/pet-track'),
-        if (widget.role == 'DOCTOR' &&
-            (showServices || widget.section == 'approvals'))
-          get('/doctor/emergency-review'),
       ]);
       if (!mounted) return;
       setState(() {
-        emergencyView = results.length > 5 ? results[5] : {};
         profile = results[0];
         area = results[1];
         services = results[2];
@@ -349,9 +356,20 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
                           ? Icons.check_circle_outline
                           : Icons.add_circle_outline,
                     ),
-                    onTap: busy || c['alreadyAdded'] == true
+                    onTap: busy
                         ? null
-                        : () => addService(c),
+                        : () {
+                            if (c['alreadyAdded'] != true) {
+                              addService(c);
+                              return;
+                            }
+                            final existing =
+                                (services['offerings'] as List? ?? [])
+                                    .whereType<Map>()
+                                    .where((o) => o['catalogId'] == c['id'])
+                                    .firstOrNull;
+                            if (existing != null) editOffering(existing);
+                          },
                   ),
               ],
             ),
@@ -396,7 +414,29 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
                     t('বন্ধ', 'Inactive'),
                 ].join(' · '),
               ),
-              trailing: const Icon(Icons.edit_outlined),
+              trailing: PopupMenuButton<String>(
+                tooltip: t('সেবার বিকল্প', 'Service options'),
+                enabled: !busy,
+                onSelected: (action) {
+                  if (action == 'edit') editOffering(s);
+                  if (action == 'media') openServiceMedia(s);
+                  if (action == 'remove') removeService(s);
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: 'edit',
+                    child: Text(t('এডিট করুন', 'Edit')),
+                  ),
+                  PopupMenuItem(
+                    value: 'media',
+                    child: Text(t('ছবি ও ভিডিও', 'Manage media')),
+                  ),
+                  PopupMenuItem(
+                    value: 'remove',
+                    child: Text(t('সেবা সরান', 'Remove service')),
+                  ),
+                ],
+              ),
               onTap: busy ? null : () => editOffering(s),
             ),
           ),
@@ -633,8 +673,8 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
         const SizedBox(height: 8),
         Text(
           t(
-            'প্রতিটি সেবা চালু বা বন্ধ করুন। একাধিক প্রাণী যুক্ত থাকলে পরিবর্তনটি সবার জন্য প্রযোজ্য। চালু করার অনুরোধে পুনরায় অনুমোদন লাগতে পারে।',
-            'Switch each service on or off. Changes apply to all animals listed for that service. Reactivation may require review.',
+            'অনুমোদিত সেবা নিজেই চালু বা বন্ধ করুন। একাধিক প্রাণী যুক্ত থাকলে পরিবর্তনটি সবার জন্য প্রযোজ্য। অ্যাডমিন বন্ধ করলে তাঁর অনুমতি লাগবে।',
+            'Turn approved services on or off yourself. Changes apply to all listed animals. An admin must release any administrative block.',
           ),
         ),
         const SizedBox(height: 16),
@@ -651,36 +691,89 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
             ),
           ),
         for (final mode in modes) ...[
-          Text(serviceModeName(mode), style: theme.textTheme.titleLarge),
+          Row(
+            children: [
+              Icon(
+                mode == 'HOME_VISIT'
+                    ? Icons.home_outlined
+                    : mode.contains('EMERGENCY')
+                    ? Icons.bolt_outlined
+                    : Icons.videocam_outlined,
+                color: theme.colorScheme.primary,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  serviceModeName(mode),
+                  style: theme.textTheme.titleLarge,
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 8),
           for (final item in offerings.where((o) => o['mode'] == mode))
             Card(
-              child: SwitchListTile(
-                title: Text(item['title']?.toString() ?? ''),
-                subtitle: Text(
-                  [
-                    (item['species'] as List? ?? [])
-                        .whereType<String>()
-                        .map(animalName)
-                        .join(', '),
-                    approvalName(item['approval']),
-                    if ((item['pendingEdit'] as Map?)?['isActive'] == true)
-                      t('চালুর অনুরোধ যাচাইাধীন', 'Activation under review'),
-                  ].where((s) => s.isNotEmpty).join(' · '),
+              margin: const EdgeInsets.only(bottom: 8),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item['title']?.toString() ?? '',
+                            style: theme.textTheme.titleMedium,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            (item['species'] as List? ?? [])
+                                .whereType<String>()
+                                .map(animalName)
+                                .join(', '),
+                            style: theme.textTheme.bodyMedium,
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            item['adminHidden'] == true
+                                ? t('অ্যাডমিন কর্তৃক বন্ধ', 'Blocked by admin')
+                                : item['approval'] != 'APPROVED'
+                                ? approvalName(item['approval'])
+                                : item['isActive'] == true
+                                ? t('চালু', 'On')
+                                : t('বন্ধ', 'Off'),
+                            style: theme.textTheme.labelLarge?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Semantics(
+                      label: item['title']?.toString(),
+                      child: Switch(
+                        value:
+                            item['isActive'] == true &&
+                            item['adminHidden'] != true,
+                        onChanged:
+                            busy ||
+                                item['approval'] != 'APPROVED' ||
+                                item['adminHidden'] == true
+                            ? null
+                            : (value) => save(() async {
+                                await widget.api.request(
+                                  'PATCH',
+                                  '/api/mobile/partner/services/${item['id']}',
+                                  body: {'isActive': value},
+                                );
+                              }),
+                      ),
+                    ),
+                  ],
                 ),
-                value: item['isActive'] == true,
-                onChanged:
-                    busy ||
-                        item['approval'] != 'APPROVED' ||
-                        (item['pendingEdit'] as Map?)?['isActive'] == true
-                    ? null
-                    : (value) => save(() async {
-                        await widget.api.request(
-                          'PATCH',
-                          '/api/mobile/partner/services/${item['id']}',
-                          body: {'isActive': value},
-                        );
-                      }),
               ),
             ),
           const SizedBox(height: 16),
@@ -708,6 +801,7 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
           label: label,
           imageKey: animal?['imageKey']?.toString(),
           previous: previous,
+          recent: latestPetApplication(petTrack['petReviews'] as Map? ?? {}),
         ),
       ),
     );
@@ -715,6 +809,21 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
       await load();
       if (mounted) await openPetStatus(species, label);
     }
+  }
+
+  Future<void> applyPetBatch() async {
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => PetBatchApplicationScreen(
+          api: widget.api,
+          english: widget.english,
+          animals: petAnimals,
+          reviews: petTrack['petReviews'] as Map? ?? {},
+        ),
+      ),
+    );
+    // A batch can partially succeed even when the doctor goes back.
+    if (mounted) await load();
   }
 
   Future<void> openPetStatus(String species, String label) async {
@@ -730,52 +839,18 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
     );
   }
 
-  Widget emergencyApproval() {
-    final review = emergencyView['review'] as Map? ?? {};
-    final coverage = emergencyView['coverage'] as Map? ?? {};
-    final status = review['status']?.toString() ?? '';
-    return Card(
-      child: ListTile(
-        leading: Icon(
-          Icons.bolt_outlined,
-          color: Theme.of(context).colorScheme.primary,
-        ),
-        title: Text(t('জরুরি সেবার অনুমোদন', 'Emergency approval')),
-        subtitle: Text(
-          '${coverage['count'] ?? 0}/${coverage['total'] ?? 8} · ${approvalName(status.isEmpty ? '—' : status)}',
-        ),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: () async {
-          final submitted = await Navigator.of(context).push<bool>(
-            MaterialPageRoute(
-              builder: (_) => DoctorEmergencyApplicationScreen(
-                api: widget.api,
-                english: widget.english,
-                view: emergencyView,
-              ),
-            ),
-          );
-          if (submitted == true && mounted) {
-            await load();
-            if (mounted && emergencyView['review'] != null) {
-              await Navigator.of(context).push<bool>(
-                MaterialPageRoute(
-                  builder: (_) => DoctorEmergencyApplicationScreen(
-                    api: widget.api,
-                    english: widget.english,
-                    view: emergencyView,
-                  ),
-                ),
-              );
-            }
-          }
-        },
-      ),
-    );
-  }
-
   Widget petApprovals() {
     final reviews = (petTrack['petReviews'] as Map? ?? {});
+    final query = petSpeciesQuery.trim().toLowerCase();
+    final visibleAnimals = petAnimals.where((animal) {
+      final text = [
+        animal['labelBn'],
+        animal['labelEn'],
+        animal['scientificName'],
+        ...?animal['aliases'] as List?,
+      ].whereType<String>().join(' ').toLowerCase();
+      return text.contains(query);
+    }).toList();
     return Card(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -791,23 +866,29 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Text(
               t(
-                'প্রতিটি প্রজাতির আবেদন আলাদাভাবে দিন। প্রমাণপত্র ডকুমেন্ট বিভাগে জমা দিন।',
-                'Apply for each species separately. Submit evidence in Documents.',
+                'একটি বা একাধিক প্রজাতির আবেদন দিন। প্রতিটি প্রজাতি আলাদাভাবে যাচাই হবে।',
+                'Apply for one or multiple species. Each species is reviewed separately.',
               ),
             ),
           ),
           Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: TextField(
+              decoration: InputDecoration(
+                labelText: t('প্রজাতি খুঁজুন', 'Search species'),
+                prefixIcon: const Icon(Icons.search),
+                border: const OutlineInputBorder(),
+              ),
+              onChanged: (value) => setState(() => petSpeciesQuery = value),
+            ),
+          ),
+          Padding(
             padding: const EdgeInsets.all(16),
-            child: petAnimals.isEmpty
-                ? Text(
-                    t(
-                      'কোনো প্রাণীর তালিকা পাওয়া যায়নি।',
-                      'No pet species available.',
-                    ),
-                  )
+            child: visibleAnimals.isEmpty
+                ? Text(t('কোনো প্রজাতি পাওয়া যায়নি।', 'No species found.'))
                 : Column(
                     children: [
-                      for (var i = 0; i < petAnimals.length; i += 2)
+                      for (var i = 0; i < visibleAnimals.length; i += 2)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 8),
                           child: IntrinsicHeight(
@@ -816,15 +897,15 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
                               children: [
                                 Expanded(
                                   child: petApprovalCard(
-                                    petAnimals[i],
+                                    visibleAnimals[i],
                                     reviews,
                                   ),
                                 ),
                                 const SizedBox(width: 8),
                                 Expanded(
-                                  child: i + 1 < petAnimals.length
+                                  child: i + 1 < visibleAnimals.length
                                       ? petApprovalCard(
-                                          petAnimals[i + 1],
+                                          visibleAnimals[i + 1],
                                           reviews,
                                         )
                                       : const SizedBox.shrink(),
@@ -836,6 +917,27 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
                     ],
                   ),
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: OutlinedButton.icon(
+              onPressed:
+                  busy ||
+                      petAnimals
+                              .where(
+                                (a) => canApplyForPetSpecies(
+                                  reviews[a['bookingSpecies']] as Map?,
+                                ),
+                              )
+                              .length <
+                          2
+                  ? null
+                  : applyPetBatch,
+              icon: const Icon(Icons.playlist_add),
+              label: Text(
+                t('একাধিক প্রজাতির আবেদন', 'Apply for multiple species'),
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -845,13 +947,7 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
     final species = animal['bookingSpecies'] as String;
     final review = reviews[species] as Map?;
     final status = review?['status'];
-    final canApply =
-        review == null ||
-        status == 'REJECTED' ||
-        (status == 'PENDING_VERIFICATION' &&
-            (review['reviewNote'] != null ||
-                review['legacy'] == true ||
-                (review['evidenceDocumentIds'] as List? ?? []).isEmpty));
+    final canApply = canApplyForPetSpecies(review);
     final label = switch (status) {
       'ACTIVE' => t('অনুমোদিত', 'Approved'),
       'SUSPENDED' => t('স্থগিত', 'Suspended'),
@@ -880,10 +976,13 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
               child:
                   imageKey is String &&
                       RegExp(r'^[a-z0-9_]{1,80}$').hasMatch(imageKey)
-                  ? Image.asset(
-                      'assets/images/animals/$imageKey.png',
-                      excludeFromSemantics: true,
-                      errorBuilder: (_, _, _) => fallback,
+                  ? roundAnimalCategoryPhoto(
+                      imageKey,
+                      Image.asset(
+                        animalArtworkPath(imageKey),
+                        excludeFromSemantics: true,
+                        errorBuilder: (_, _, _) => fallback,
+                      ),
                     )
                   : fallback,
             ),
@@ -997,22 +1096,31 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
       );
       if (confirmed != true || !mounted) return;
     }
-    final v = await edit(t('সেবার ফি', 'Service fee'), {
-      'price': t('ফি (টাকা)', 'Fee (BDT)'),
-    }, {});
-    if (v == null || !mounted) return;
-    final price = double.tryParse(v['price'] ?? '');
-    if (price == null || price < 0) {
-      setState(() => error = t('সঠিক ফি দিন।', 'Enter a valid fee.'));
-      return;
-    }
+    final configuration = await Navigator.of(context)
+        .push<Map<String, dynamic>>(
+          MaterialPageRoute(
+            builder: (_) => ServiceConfiguration(
+              catalog: item,
+              baseUrl: widget.api.baseUrl,
+              english: widget.english,
+              onPlayVideo: playServiceVideo,
+            ),
+          ),
+        );
+    if (configuration == null || !mounted) return;
     await save(() async {
       await widget.api.request(
         'POST',
         '/api/mobile/partner/services',
-        body: {'catalogId': item['id'], 'priceBdt': price},
+        body: configuration,
       );
     });
+    if (!mounted || error != null) return;
+    final created = (services['offerings'] as List? ?? [])
+        .whereType<Map>()
+        .where((o) => o['catalogId'] == item['id'])
+        .firstOrNull;
+    if (created != null) await openServiceMedia(created, optionalStep: true);
   }
 
   Future<void> editWorkerService([Map? item]) async {
@@ -1171,7 +1279,110 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
     });
   }
 
+  Future<void> playServiceVideo(String assetId) async {
+    try {
+      final response = await widget.api.request(
+        'GET',
+        '/api/mobile/service-videos/$assetId/playback',
+      );
+      final url = response['url'] as String?;
+      if (url == null || !await openServiceVideo(Uri.parse(url))) {
+        throw const FormatException('Video unavailable');
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(t('ভিডিও চালানো যায়নি।', 'Could not play video.')),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> openServiceMedia(Map item, {bool optionalStep = false}) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ServiceMediaManager(
+          api: widget.api,
+          offering: item,
+          english: widget.english,
+          optionalStep: optionalStep,
+        ),
+      ),
+    );
+    if (mounted) await load();
+  }
+
+  Future<void> removeService(Map item) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(t('সেবা সরাবেন?', 'Remove service?')),
+        content: Text(
+          t(
+            'এই সেবাটি সরানো হবে। আগের বুকিং বা রিভিউ থাকলে সেবাটি নিষ্ক্রিয় রাখা হবে।',
+            'This service will be removed from availability. Services with booking or review history will be kept inactive.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(t('বাতিল', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(t('সরান', 'Remove')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await save(() async {
+      await widget.api.request(
+        'DELETE',
+        '/api/mobile/partner/services/${item['id']}',
+      );
+    });
+  }
+
   Future<void> editOffering(Map item) async {
+    if (item['catalogId'] != null) {
+      final catalog = (services['catalog'] as List? ?? [])
+          .whereType<Map>()
+          .where((c) => c['id'] == item['catalogId'])
+          .firstOrNull;
+      // An archived catalog item may no longer appear in the selectable catalog.
+      final defaults = item['defaults'] as Map? ?? {};
+      final configuration = await Navigator.of(context)
+          .push<Map<String, dynamic>>(
+            MaterialPageRoute(
+              builder: (_) => ServiceConfiguration(
+                catalog: catalog ?? {...defaults, 'titleBn': item['title']},
+                offering: item,
+                baseUrl: widget.api.baseUrl,
+                english: widget.english,
+                onManageMedia: () => openServiceMedia(
+                  (services['offerings'] as List? ?? [])
+                          .whereType<Map>()
+                          .where((o) => o['id'] == item['id'])
+                          .firstOrNull ??
+                      item,
+                ),
+                onPlayVideo: playServiceVideo,
+              ),
+            ),
+          );
+      if (configuration == null || !mounted) return;
+      await save(() async {
+        await widget.api.request(
+          'PATCH',
+          '/api/mobile/partner/services/${item['id']}',
+          body: configuration,
+        );
+      });
+      return;
+    }
     final v = await edit(
       t('সেবার বিবরণ', 'Service details'),
       {
@@ -1516,6 +1727,43 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
   @override
   Widget build(BuildContext context) {
     final ready = (availability['readiness'] as List? ?? []).whereType<Map>();
+    if (widget.section == 'emergency_approval') {
+      if (!loading && error == null) {
+        return DoctorEmergencyApplicationScreen(
+          api: widget.api,
+          english: widget.english,
+          view: emergencyView,
+          onSubmitted: load,
+        );
+      }
+      return Scaffold(
+        appBar: AppBar(
+          title: Text(t('জরুরি সেবার অনুমোদন', 'Emergency approval')),
+        ),
+        body: SafeArea(
+          child: Center(
+            child: loading
+                ? const CircularProgressIndicator()
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        error ??
+                            t(
+                              'তথ্য পাওয়া যায়নি।',
+                              'Could not load information.',
+                            ),
+                      ),
+                      TextButton(
+                        onPressed: load,
+                        child: Text(t('আবার চেষ্টা করুন', 'Retry')),
+                      ),
+                    ],
+                  ),
+          ),
+        ),
+      );
+    }
     if (widget.section == 'profile' || widget.section.startsWith('profile_')) {
       return Scaffold(
         appBar: AppBar(title: Text(profileTitle)),
@@ -1553,16 +1801,21 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
     }
     return Scaffold(
       appBar: AppBar(
+        actions: [
+          if (widget.section == 'service_controls')
+            IconButton(
+              tooltip: t('হালনাগাদ', 'Refresh'),
+              onPressed: busy || loading ? null : load,
+              icon: const Icon(Icons.refresh),
+            ),
+        ],
         title: Text(switch (widget.section) {
           'profile' => t('পেশাগত প্রোফাইল', 'Professional profile'),
           'areas' => t('সেবার এলাকা', 'Service areas'),
           'services' => t('সেবা ও ফি', 'Services and fees'),
           'offerings' => t('আমার চলমান সেবা', 'My services'),
           'catalog' => t('সেবা ক্যাটালগ', 'Service catalog'),
-          'approvals' => t(
-            'প্রজাতি ও জরুরি অনুমোদন',
-            'Species and emergency approvals',
-          ),
+          'approvals' => t('সেবা অনুমোদন', 'Service approvals'),
           'service_controls' => t('সেবা চালু / বন্ধ', 'Service availability'),
           _ => t('পার্টনার সেটআপ', 'Partner setup'),
         }),
@@ -1597,8 +1850,13 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
                             'catalog': t('সেবা ক্যাটালগ', 'Service catalog'),
                           if (widget.role == 'DOCTOR')
                             'approvals': t(
-                              'প্রজাতি ও জরুরি অনুমোদন',
-                              'Species and emergency approvals',
+                              'প্রজাতির অনুমোদন',
+                              'Species approvals',
+                            ),
+                          if (widget.role == 'DOCTOR')
+                            'emergency_approval': t(
+                              'জরুরি সেবার অনুমোদন',
+                              'Emergency approval',
                             ),
                           if (widget.role == 'DOCTOR')
                             'service_controls': t(
@@ -1901,8 +2159,6 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
                       if ((setup || widget.section == 'approvals') &&
                           widget.role == 'DOCTOR') ...[
                         petApprovals(),
-                        const SizedBox(height: 12),
-                        emergencyApproval(),
                         const SizedBox(height: 16),
                       ],
                       if ((setup || widget.section == 'catalog') &&
@@ -1949,10 +2205,12 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
                                 }),
                         ),
                       if (busy) const LinearProgressIndicator(),
-                      TextButton(
-                        onPressed: busy ? null : load,
-                        child: Text(t('হালনাগাদ', 'Refresh')),
-                      ),
+                      if (widget.section != 'service_controls' &&
+                          widget.section != 'approvals')
+                        TextButton(
+                          onPressed: busy ? null : load,
+                          child: Text(t('হালনাগাদ', 'Refresh')),
+                        ),
                     ],
                   ),
                 ),

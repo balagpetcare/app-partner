@@ -174,12 +174,17 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('সেবা').last);
         await tester.pumpAndSettle();
-        await tester.tap(find.text('সেবা ও ফি'));
+        await tester.tap(find.text('আমার চলমান সেবা'));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         await capture('services');
         await tester.pageBack();
         await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.text('সেবার এলাকা'),
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
         await tester.tap(find.text('সেবার এলাকা'));
         await tester.pumpAndSettle();
         await tester.tap(find.byIcon(Icons.location_on_outlined));
@@ -214,9 +219,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('সেবা').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('সেবা ও ফি'));
+    await tester.tap(find.text('আমার চলমান সেবা'));
     await tester.pumpAndSettle();
-    expect(find.text('সেবা ও ফি'), findsWidgets);
+    expect(find.text('আমার চলমান সেবা'), findsWidgets);
     await tester.pageBack();
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.notifications_outlined));

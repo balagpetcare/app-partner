@@ -107,7 +107,7 @@ class _EvidenceDocumentCardState extends State<EvidenceDocumentCard> {
       margin: const EdgeInsets.only(top: 12),
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(4),
         side: BorderSide(color: colors.outlineVariant),
       ),
       child: Column(

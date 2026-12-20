@@ -723,6 +723,11 @@ class _PartnerOnboardingState extends State<PartnerOnboarding> {
                           if (page == 'docs') ...[
                             if (currentDocs != null)
                               PartnerDocumentSections(
+                                api: api,
+                                documents:
+                                    (currentDocs['documents'] as List? ?? [])
+                                        .whereType<Map>()
+                                        .toList(),
                                 english: english,
                                 checklist:
                                     (currentDocs['checklist'] as List? ?? [])

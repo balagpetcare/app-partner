@@ -1,5 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/network/partner_api.dart';
+import 'document_status_tile.dart';
+import 'document_preview.dart';
+import 'evidence_document_card.dart';
+
 String partnerDocumentName(String type, bool english, [String? fallback]) {
   final names = <String, (String, String)>{
     'NID_FRONT': ('জাতীয় পরিচয়পত্রের সামনের পাশ', 'National ID front'),
@@ -38,11 +43,15 @@ class PartnerDocumentSections extends StatelessWidget {
     required this.busy,
     required this.select,
     required this.upload,
+    required this.api,
+    required this.documents,
   });
   final bool english, busy;
   final List<Map> checklist;
   final String? selected;
   final ValueChanged<String> select, upload;
+  final PartnerApi api;
+  final List<Map> documents;
   String t(String bn, String en) => english ? en : bn;
 
   String label(Map item) {
@@ -60,21 +69,44 @@ class PartnerDocumentSections extends StatelessWidget {
     _ => t('জমা হয়নি', 'Not submitted'),
   };
 
+  void preview(BuildContext context, Map document) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => PartnerDocumentPreview(
+          api: api,
+          document: document,
+          english: english,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final item = checklist.where((d) => d['type'] == selected).firstOrNull;
     if (selected != null && item != null) {
       final camera = ['NID_FRONT', 'NID_BACK', 'SELFIE'].contains(selected);
+      final requested = documents
+          .where((d) => d['type'] == selected && d['awaitingReupload'] == true)
+          .firstOrNull;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(label(item), style: theme.textTheme.headlineMedium),
           const SizedBox(height: 12),
           Card(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(4),
+              side: BorderSide(color: theme.colorScheme.outlineVariant),
+            ),
             child: ListTile(
               leading: const Icon(Icons.verified_user_outlined),
-              title: Text(status(item['state'])),
+              title: Text(
+                requested != null
+                    ? t('আবার জমা দেওয়ার অনুরোধ', 'Re-upload requested')
+                    : status(item['state']),
+              ),
               subtitle: Text(
                 item['required'] == true
                     ? t('আবশ্যক নথি', 'Required document')
@@ -82,6 +114,32 @@ class PartnerDocumentSections extends StatelessWidget {
               ),
             ),
           ),
+          const SizedBox(height: 12),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton.icon(
+              onPressed: busy ? null : () => upload(selected!),
+              icon: Icon(
+                camera ? Icons.camera_alt_outlined : Icons.upload_file,
+              ),
+              label: Text(
+                camera
+                    ? t('ক্যামেরায় ছবি তুলুন', 'Capture photo')
+                    : t('ফাইল বাছুন', 'Choose file'),
+              ),
+            ),
+          ),
+          if (requested?['reviewNote'] is String)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(requested!['reviewNote'] as String),
+            ),
+          for (final document in documents.where((d) => d['type'] == selected))
+            EvidenceDocumentCard(
+              api: api,
+              document: document,
+              english: english,
+            ),
           const SizedBox(height: 16),
           Text(
             t('জমা দেওয়ার নির্দেশনা', 'Submission guidance'),
@@ -94,16 +152,6 @@ class PartnerDocumentSections extends StatelessWidget {
                       ? 'Use the camera to capture a clear image. Check the crop before submitting.'
                       : 'Choose a clear image or PDF up to 8 MB.'
                 : '${item['hintBn'] ?? ''}${camera ? ' ক্যামেরায় স্পষ্ট ছবি তুলে ক্রপ দেখে নিন।' : ' সর্বোচ্চ ৮ MB পর্যন্ত ছবি বা PDF বাছুন।'}',
-          ),
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: busy ? null : () => upload(selected!),
-            icon: Icon(camera ? Icons.camera_alt_outlined : Icons.upload_file),
-            label: Text(
-              camera
-                  ? t('ক্যামেরায় ছবি তুলুন', 'Capture photo')
-                  : t('ফাইল বাছুন', 'Choose file'),
-            ),
           ),
         ],
       );
@@ -132,27 +180,44 @@ class PartnerDocumentSections extends StatelessWidget {
               style: theme.textTheme.titleLarge,
             ),
             const SizedBox(height: 8),
-            Card(
-              child: Column(
-                children: [
-                  for (final d in checklist.where(
-                    (d) => (d['required'] == true) == required,
-                  ))
-                    ListTile(
-                      leading: Icon(
-                        d['state'] == 'APPROVED'
-                            ? Icons.verified_outlined
-                            : Icons.description_outlined,
-                        color: theme.colorScheme.primary,
-                      ),
-                      title: Text(label(d)),
-                      subtitle: Text(status(d['state'])),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: busy ? null : () => select(d['type'] as String),
-                    ),
-                ],
+            for (final d in checklist.where(
+              (d) => (d['required'] == true) == required,
+            ))
+              Builder(
+                builder: (context) {
+                  final matching = documents.where(
+                    (doc) => doc['type'] == d['type'],
+                  );
+                  final requested = matching
+                      .where((doc) => doc['awaitingReupload'] == true)
+                      .firstOrNull;
+                  final document =
+                      requested ??
+                      matching
+                          .where((doc) => doc['reviewStatus'] == d['state'])
+                          .firstOrNull ??
+                      matching.firstOrNull;
+                  return DocumentStatusTile(
+                    title: label(d),
+                    state: requested != null ? 'REJECTED' : d['state'],
+                    note: requested?['reviewNote']?.toString(),
+                    english: english,
+                    icon: d['type'] == 'SELFIE'
+                        ? Icons.face_outlined
+                        : Icons.description_outlined,
+                    onPreview: document?['fileId'] is String
+                        ? () => preview(context, document!)
+                        : null,
+                    onNext:
+                        busy ||
+                            (requested == null &&
+                                (d['state'] == 'APPROVED' ||
+                                    d['state'] == 'PENDING_REVIEW'))
+                        ? null
+                        : () => select(d['type'] as String),
+                  );
+                },
               ),
-            ),
           ],
         ],
         if (checklist.isEmpty)
