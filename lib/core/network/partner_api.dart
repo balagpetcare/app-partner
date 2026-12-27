@@ -11,6 +11,16 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 typedef Json = Map<String, dynamic>;
 
+/// Test seam: replaces the HTTP layer of [PartnerApi]. Receives the same
+/// (method, path, body) the real client would send and must return the
+/// unwrapped `{ data: ... }` payload for success, or throw [ApiFailure] to
+/// simulate a failed request. Never used in production.
+typedef PartnerTransport = Future<dynamic> Function(
+  String method,
+  String path,
+  Map<String, dynamic>? body,
+);
+
 class PartnerRuntimeConfig {
   static String _devUrl = '';
   static const _channel = MethodChannel('pranidoctor/partner_dev');
@@ -58,12 +68,18 @@ class ApiFailure implements Exception {
 }
 
 class PartnerApi {
-  PartnerApi({String? baseUrl, FlutterSecureStorage? storage})
-    : baseUrl = baseUrl ?? PartnerRuntimeConfig.apiUrl,
-      _storage = storage ?? const FlutterSecureStorage();
+  PartnerApi({
+    String? baseUrl,
+    FlutterSecureStorage? storage,
+    PartnerTransport? transport,
+  }) : baseUrl = baseUrl ?? PartnerRuntimeConfig.apiUrl,
+       _storage = storage ?? const FlutterSecureStorage(),
+       // ignore: prefer_initializing_formals
+       _transport = transport;
 
   final String baseUrl;
   final FlutterSecureStorage _storage;
+  final PartnerTransport? _transport;
   String? _access;
   String? _refresh;
   Future<bool>? _refreshing;
@@ -124,6 +140,9 @@ class PartnerApi {
       return false;
     }
   }
+
+  Future<Json> partnerOnboarding(String method, String path, {Json? body}) =>
+      request(method, '/api/mobile/partner/onboarding$path', body: body);
 
   Future<Json> request(
     String method,
@@ -250,6 +269,15 @@ class PartnerApi {
     String? type,
     bool authenticated = true,
   }) async {
+    final transport = _transport;
+    if (transport != null) {
+      if (file != null) {
+        throw const ApiFailure('File uploads are not supported with a test transport');
+      }
+      final result = await transport(method, path, body);
+      if (result is! Map) throw const ApiFailure('Invalid server response');
+      return Json.from(result);
+    }
     if (!configured) throw const ApiFailure('API configuration required');
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);

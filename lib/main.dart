@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:telemed_mobile/telemed_mobile.dart';
 
 import 'features/auth/partner_onboarding.dart';
+import 'features/auth/partner_onboarding_gate.dart';
 import 'core/network/partner_api.dart';
 import 'core/presence/presence_service.dart';
 import 'core/theme/partner_review_colors.dart';
@@ -44,6 +45,6 @@ class PraniDoctorPartnerApp extends StatelessWidget {
     title: 'Prani Doctor Partner',
     theme: theme(Brightness.light),
     darkTheme: theme(Brightness.dark),
-    home: const PartnerOnboarding(),
+    home: PartnerOnboardingGate(child: const PartnerOnboarding()),
   );
 }
