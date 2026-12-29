@@ -38,6 +38,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.restores, 2);
     expect(retry, findsNothing);
-    expect(find.text('পার্টনার লগইন'), findsOneWidget);
+    expect(find.text('প্রাণী ডাক্তার পার্টনার'), findsOneWidget);
   });
 }

@@ -3,9 +3,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:telemed_mobile/telemed_mobile.dart' show openServiceVideo;
 
 import '../../core/network/partner_api.dart';
+import '../home/home_visit_plan.dart';
 import 'animal_artwork.dart';
 import 'partner_area_picker.dart';
 import 'doctor_service_base.dart';
+import 'doctor_service_catalog.dart';
 import 'doctor_approval_forms.dart';
 import 'pet_application_status.dart';
 import 'pet_batch_application.dart';
@@ -40,6 +42,12 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
   bool loading = true, busy = false;
   String categoryFilter = 'ALL', animalFilter = 'ALL';
   String catalogQuery = '', offeringQuery = '';
+  late String catalogMode = switch (widget.section) {
+    'home_services' => 'HOME_VISIT',
+    'clinic_services' => 'CLINIC_VISIT',
+    _ => 'ONLINE_CONSULTATION',
+  };
+  String? catalogSpecies;
   String? error;
   String t(String bn, String en) => widget.english ? en : bn;
   String get servicePath =>
@@ -56,6 +64,7 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
   }
 
   Future<void> load() async {
+    if (widget.section == 'home_plan') return;
     if (mounted) {
       setState(() {
         loading = true;
@@ -80,7 +89,8 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
         get(servicePath),
         get('/availability'),
         if (widget.role == 'DOCTOR' &&
-            (showServices || widget.section == 'approvals'))
+            (showServices || widget.section == 'approvals' ||
+                widget.section == 'online_consultation'))
           get('/doctor/pet-track'),
       ]);
       if (!mounted) return;
@@ -272,6 +282,14 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
   bool get showProfile => setup || widget.section == 'profile';
   bool get showAreas => setup || widget.section == 'areas';
   bool get showServices => setup;
+  bool get doctorCatalog =>
+      widget.role == 'DOCTOR' &&
+      const {
+        'catalog',
+        'online_consultation',
+        'home_services',
+        'clinic_services',
+      }.contains(widget.section);
   bool get showOfferings => showServices || widget.section == 'offerings';
 
   bool matchesQuery(String query, Iterable<Object?> values) {
@@ -406,7 +424,13 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
               title: Text(s['title']?.toString() ?? ''),
               subtitle: Text(
                 [
-                  '${s['priceBdt'] ?? ''} BDT',
+                  serviceModeName(s['mode']?.toString() ?? ''),
+                  '৳${s['priceBdt'] ?? ''}',
+                  if (s['instantPriceBdt'] != null)
+                    t(
+                      'এখনই কল ৳${s['instantPriceBdt']}',
+                      'instant ৳${s['instantPriceBdt']}',
+                    ),
                   approvalName(s['approval']),
                   if (s['isActive'] == true)
                     t('চালু', 'Active')
@@ -441,6 +465,318 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
             ),
           ),
       ],
+    );
+  }
+
+  /// Species this doctor may price one by one, as decided by the server.
+  List<Map> get gigSpecies =>
+      (services['gigSpecies'] as List? ?? []).whereType<Map>().toList();
+
+  List<Map> _onlineGigs(String species) =>
+      (services['offerings'] as List? ?? [])
+          .whereType<Map>()
+          .where(
+            (o) =>
+                o['mode'] == 'ONLINE_CONSULTATION' &&
+                (o['species'] as List? ?? []).contains(species),
+          )
+          .toList();
+
+  /// The catalog service a new online gig for [species] is made from. An item
+  /// that names the species wins over a general one.
+  Map? _onlineCatalogFor(String species) {
+    final matches = (services['catalog'] as List? ?? [])
+        .whereType<Map>()
+        .where(
+          (c) =>
+              c['mode'] == 'ONLINE_CONSULTATION' &&
+              (c['speciesOptions'] as List? ?? []).whereType<Map>().any(
+                (s) => s['code'] == species,
+              ),
+        )
+        .toList();
+    return matches
+            .where((c) => (c['species'] as List? ?? []).contains(species))
+            .firstOrNull ??
+        matches.firstOrNull;
+  }
+
+  Future<void> _addOnlineGig(Map species) async {
+    final catalog = _onlineCatalogFor(species['code'].toString());
+    if (catalog == null) {
+      setState(
+        () => error = t(
+          'এই প্রজাতির জন্য ক্যাটালগে অনলাইন সেবা চালু নেই। অ্যাডমিনকে জানান।',
+          'The catalog has no online service for this species. Contact the admin.',
+        ),
+      );
+      return;
+    }
+    await addService(catalog, species);
+  }
+
+  /// Online consultation board: one card per approved species, each with its
+  /// own fee, details and booking options.
+  Widget onlineConsultation() {
+    final theme = Theme.of(context);
+    final species = gigSpecies
+        .where((s) => catalogSpecies == null || s['code'] == catalogSpecies)
+        .toList();
+    final activeCount = gigSpecies
+        .where(
+          (s) => _onlineGigs(s['code'].toString()).any(
+            (o) =>
+                o['isActive'] == true &&
+                o['approval'] == 'APPROVED' &&
+                o['adminHidden'] != true,
+          ),
+        )
+        .length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          activeCount == 0
+              ? t(
+                  'কোনো প্রজাতিতে অনলাইন সেবা চালু নেই।',
+                  'Online consultation is not enabled for any species yet.',
+                )
+              : t(
+                  '$activeCountটি প্রজাতিতে অনলাইন সেবা চালু',
+                  'Online consultation is enabled for $activeCount species',
+                ),
+          style: theme.textTheme.titleMedium,
+        ),
+        const SizedBox(height: 4),
+        Text(
+          t(
+            'প্রতিটি প্রাণীর জন্য “এখনই কল” ও “শিডিউল নিন” এর ফি আলাদা দিতে পারবেন। অনুমোদনের পর গ্রাহক সেই ফি দেখবেন।',
+            'Set separate instant and scheduled fees for each animal. Customers see them once approved.',
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (gigSpecies.isEmpty)
+          Text(
+            t(
+              'এখনও কোনো প্রজাতির অনুমোদন নেই।',
+              'You have no approved species yet.',
+            ),
+          ),
+        for (final s in species) _onlineSpeciesCard(theme, s),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: busy ? null : () => openServiceSection('approvals'),
+          icon: const Icon(Icons.verified_outlined),
+          label: Text(
+            t('নতুন প্রজাতির অনুমোদন নিন', 'Request another species'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _onlineSpeciesCard(ThemeData theme, Map species) {
+    final code = species['code'].toString();
+    final gigs = _onlineGigs(code);
+    final gig =
+        gigs.where((o) => o['approval'] == 'APPROVED').firstOrNull ??
+        gigs.firstOrNull;
+    final name = Text(
+      species[widget.english ? 'labelEn' : 'labelBn']?.toString() ?? code,
+      style: theme.textTheme.titleMedium,
+    );
+    if (gig == null) {
+      return Card(
+        margin: const EdgeInsets.only(bottom: 8),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              name,
+              const SizedBox(height: 8),
+              FilledButton.tonalIcon(
+                onPressed: busy ? null : () => _addOnlineGig(species),
+                icon: const Icon(Icons.add),
+                label: Text(
+                  t('ফি ও বিবরণ সেট করুন', 'Set fee and details'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    final modes = (gig['bookingModes'] as List? ?? []).whereType<String>();
+    final scheduled = modes.isEmpty || modes.contains('SCHEDULED');
+    final permission = services['instantPermission'] == true;
+    final instant = permission && (modes.isEmpty || modes.contains('INSTANT'));
+    final approved = gig['approval'] == 'APPROVED';
+    final blocked = gig['adminHidden'] == true;
+    final pending = gig['pendingEdit'] as Map?;
+    final pendingFees = [
+      if (pending?['priceBdt'] != null)
+        t('শিডিউল ৳${pending!['priceBdt']}', 'scheduled ৳${pending['priceBdt']}'),
+      if (pending?['instantPriceBdt'] != null)
+        t(
+          'এখনই ৳${pending!['instantPriceBdt']}',
+          'instant ৳${pending['instantPriceBdt']}',
+        ),
+    ].join(', ');
+    Widget fee(IconData icon, String label, Object? amount) => Row(
+      children: [
+        Icon(icon, size: 20, color: theme.colorScheme.primary),
+        const SizedBox(width: 8),
+        Expanded(child: Text(label)),
+        Text('৳$amount', style: theme.textTheme.titleLarge),
+      ],
+    );
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            name,
+            const SizedBox(height: 4),
+            if (scheduled)
+              fee(
+                Icons.schedule,
+                t('শিডিউল নিন', 'Scheduled'),
+                gig['priceBdt'],
+              ),
+            if (instant)
+              fee(
+                Icons.bolt,
+                t('এখনই কল', 'Instant call'),
+                gig['instantPriceBdt'] ?? gig['priceBdt'],
+              ),
+            Text(
+              [
+                if (gig['durationMinutes'] != null)
+                  t(
+                    '${gig['durationMinutes']} মিনিট',
+                    '${gig['durationMinutes']} minutes',
+                  ),
+                blocked
+                    ? t('অ্যাডমিন বন্ধ রেখেছেন', 'Blocked by admin')
+                    : approvalName(gig['approval']),
+                if (pendingFees.isNotEmpty)
+                  t(
+                    'নতুন ফি ($pendingFees) অনুমোদনের অপেক্ষায়',
+                    'New fee ($pendingFees) awaiting approval',
+                  ),
+              ].join(' · '),
+            ),
+            if (gig['approval'] == 'REJECTED' && gig['approvalNote'] != null)
+              Text(gig['approvalNote'].toString()),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilterChip(
+                  label: Text(t('শিডিউল নিন', 'Scheduled')),
+                  selected: scheduled,
+                  onSelected: busy
+                      ? null
+                      : (v) => _setBookingModes(gig, v, instant),
+                ),
+                Tooltip(
+                  message: permission
+                      ? t('এখনই কল', 'Instant call')
+                      : t(
+                          'অ্যাডমিনের অনুমতি লাগবে',
+                          'Admin permission required',
+                        ),
+                  child: FilterChip(
+                    label: Text(t('এখনই কল', 'Instant call')),
+                    selected: instant,
+                    onSelected: busy || !permission
+                        ? null
+                        : (v) => _setBookingModes(gig, scheduled, v),
+                  ),
+                ),
+              ],
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(t('সেবা চালু', 'Service on')),
+              value: approved && !blocked && gig['isActive'] == true,
+              onChanged: busy || !approved || blocked
+                  ? null
+                  : (v) => save(() async {
+                      await widget.api.request(
+                        'PATCH',
+                        '/api/mobile/partner/services/${gig['id']}',
+                        body: {'isActive': v},
+                      );
+                    }),
+            ),
+            Wrap(
+              spacing: 8,
+              children: [
+                TextButton.icon(
+                  onPressed: busy ? null : () => editOffering(gig),
+                  icon: const Icon(Icons.edit_outlined),
+                  label: Text(t('ফি ও বিবরণ বদলান', 'Edit fee and details')),
+                ),
+                TextButton.icon(
+                  onPressed: busy ? null : () => openServiceMedia(gig),
+                  icon: const Icon(Icons.perm_media_outlined),
+                  label: Text(t('ছবি ও ভিডিও', 'Media')),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _setBookingModes(Map gig, bool scheduled, bool instant) async {
+    if (!scheduled && !instant) {
+      setState(
+        () => error = t(
+          'অন্তত একটি বুকিংয়ের ধরন চালু রাখুন। সেবা বন্ধ করতে সুইচ ব্যবহার করুন।',
+          'Keep at least one booking option. Use the switch to turn the service off.',
+        ),
+      );
+      return;
+    }
+    await save(() async {
+      await widget.api.request(
+        'PATCH',
+        '/api/mobile/partner/services/${gig['id']}',
+        body: {
+          'bookingModes': [
+            if (scheduled) 'SCHEDULED',
+            if (instant) 'INSTANT',
+          ],
+        },
+      );
+    });
+  }
+
+  /// One species from [options]. A single option is taken without asking.
+  Future<Map?> chooseGigSpecies(List<Map> options) async {
+    if (options.length == 1) return options.first;
+    return showDialog<Map>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(t('কোন প্রজাতির জন্য?', 'For which species?')),
+        children: [
+          for (final s in options)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, s),
+              child: Text(
+                s[widget.english ? 'labelEn' : 'labelBn']?.toString() ??
+                    s['code'].toString(),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -614,7 +950,8 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
     'SURGERY' => t('অপারেশন', 'Surgery'),
     'TREATMENT' => t('চিকিৎসা', 'Treatment'),
     'VACCINATION' => t('টিকা', 'Vaccination'),
-    'FIELD' => t('মাঠ পর্যায়', 'Field'),
+    'DEWORMING' => t('কৃমিনাশক', 'Deworming'),
+    'FIELD' => t('মাঠ পর্যায়ের সেবা', 'Field services'),
     _ => key,
   };
   String animalName(String key) => switch (key) {
@@ -627,12 +964,18 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
     'reptile' => t('সরীসৃপ', 'Reptile'),
     'other_pet' => t('অন্যান্য পোষা প্রাণী', 'Other pets'),
     'rabbit' => t('খরগোশ', 'Rabbit'),
-    _ => key,
+    _ =>
+      gigSpecies
+              .where((s) => s['code'] == key)
+              .firstOrNull?[widget.english ? 'labelEn' : 'labelBn']
+              ?.toString() ??
+          key,
   };
 
   String serviceModeName(String mode) => switch (mode) {
-    'ONLINE_CONSULTATION' => t('অনলাইন পরামর্শ', 'Online consultation'),
+    'ONLINE_CONSULTATION' => t('অনলাইন কনসালটেশন', 'Online consultation'),
     'HOME_VISIT' => t('হোম ভিজিট', 'Home visit'),
+    'CLINIC_VISIT' => t('ক্লিনিক সার্ভিস', 'Clinic service'),
     'EMERGENCY_CALL' || 'EMERGENCY' => t('জরুরি অনলাইন', 'Emergency online'),
     'EMERGENCY_HOME' => t('জরুরি হোম ভিজিট', 'Emergency home visit'),
     _ => mode,
@@ -696,6 +1039,8 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
               Icon(
                 mode == 'HOME_VISIT'
                     ? Icons.home_outlined
+                    : mode == 'CLINIC_VISIT'
+                    ? Icons.local_hospital_outlined
                     : mode.contains('EMERGENCY')
                     ? Icons.bolt_outlined
                     : Icons.videocam_outlined,
@@ -1031,7 +1376,67 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
     _ => value?.toString() ?? '',
   };
 
-  Future<void> addService([Map? selected]) async {
+  Widget doctorServiceCatalog() => DoctorServiceCatalog(
+    english: widget.english,
+    busy: busy,
+    services: services,
+    mode: catalogMode,
+    species: catalogSpecies,
+    onMode: (m) => setState(() => catalogMode = m),
+    onSpecies: (s) => setState(() => catalogSpecies = s),
+    onlineBoard: (_) => onlineConsultation(),
+    modeName: serviceModeName,
+    categoryName: categoryName,
+    approvalName: approvalName,
+    onAdd: addService,
+    onAddCustom: (s) => customService(s),
+    onEdit: editOffering,
+    onMedia: openServiceMedia,
+    onRemove: removeService,
+    onActive: (o, v) => save(() async {
+      await widget.api.request(
+        'PATCH',
+        '/api/mobile/partner/services/${o['id']}',
+        body: {'isActive': v},
+      );
+    }),
+    onEditClinic: editClinic,
+    onOpenPlan: () => openServiceSection('home_plan'),
+    onRequestSpecies: () => openServiceSection('approvals'),
+  );
+
+  /// Returns whether a chamber address is on file afterwards.
+  Future<bool> editClinic() async {
+    final clinic = services['clinic'] as Map? ?? {};
+    final v = await edit(
+      t('চেম্বারের ঠিকানা', 'Chamber address'),
+      {
+        'name': t('ক্লিনিক বা চেম্বারের নাম (ঐচ্ছিক)', 'Clinic name (optional)'),
+        'address': t('পূর্ণ ঠিকানা', 'Full address'),
+      },
+      {
+        'name': clinic['name']?.toString() ?? '',
+        'address': clinic['address']?.toString() ?? '',
+      },
+    );
+    if (v == null || !mounted) return false;
+    await save(() async {
+      await put('/clinic', {
+        'name': (v['name'] ?? '').isEmpty ? null : v['name'],
+        'address': v['address'] ?? '',
+      });
+    });
+    return mounted && error == null;
+  }
+
+  Future<bool> ensureClinic(Object? mode) async =>
+      mode != 'CLINIC_VISIT' ||
+      widget.role != 'DOCTOR' ||
+      ((services['clinic'] as Map?)?['address']?.toString() ?? '')
+          .isNotEmpty ||
+      await editClinic();
+
+  Future<void> addService([Map? selected, Map? gigFor]) async {
     if (widget.role == 'HEALTH_WORKER') {
       await editWorkerService();
       return;
@@ -1071,15 +1476,20 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
           ),
         );
     if (item == null || !mounted) return;
+    if (!await ensureClinic(item['mode']) || !mounted) return;
     if (item['category'] == 'SURGERY') {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: Text(t('হোম ভিজিটে অপারেশন', 'Home surgery')),
+          title: Text(
+            item['mode'] == 'CLINIC_VISIT'
+                ? t('ক্লিনিকে অপারেশন', 'Clinic surgery')
+                : t('হোম ভিজিটে অপারেশন', 'Home surgery'),
+          ),
           content: Text(
             t(
-              'এই সেবা শুধু হোম ভিজিট হিসেবে জমা হবে। প্রকাশের আগে অ্যাডমিনের অনুমোদন লাগবে।',
-              'This service is submitted for home visits only. Admin approval is required before publication.',
+              'অপারেশনের সেবা প্রকাশের আগে অ্যাডমিনের অনুমোদন লাগবে।',
+              'Surgery needs admin approval before publication.',
             ),
           ),
           actions: [
@@ -1096,11 +1506,27 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
       );
       if (confirmed != true || !mounted) return;
     }
+    // A doctor's gig always names one species, so each species gets its own fee.
+    var species = gigFor;
+    if (widget.role == 'DOCTOR' && species == null) {
+      final options = (item['speciesOptions'] as List? ?? [])
+          .whereType<Map>()
+          .toList();
+      if (options.isNotEmpty) {
+        species = await chooseGigSpecies(options);
+        if (species == null || !mounted) return;
+      }
+    }
     final configuration = await Navigator.of(context)
         .push<Map<String, dynamic>>(
           MaterialPageRoute(
             builder: (_) => ServiceConfiguration(
               catalog: item,
+              species: species,
+              instantPermission:
+                  species != null && item['mode'] == 'ONLINE_CONSULTATION'
+                  ? services['instantPermission'] == true
+                  : null,
               baseUrl: widget.api.baseUrl,
               english: widget.english,
               onPlayVideo: playServiceVideo,
@@ -1116,9 +1542,15 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
       );
     });
     if (!mounted || error != null) return;
+    final speciesCode = species?['code'];
     final created = (services['offerings'] as List? ?? [])
         .whereType<Map>()
-        .where((o) => o['catalogId'] == item['id'])
+        .where(
+          (o) =>
+              o['catalogId'] == item['id'] &&
+              (speciesCode == null ||
+                  (o['species'] as List? ?? []).contains(speciesCode)),
+        )
         .firstOrNull;
     if (created != null) await openServiceMedia(created, optionalStep: true);
   }
@@ -1182,7 +1614,28 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
     });
   }
 
-  Future<void> customService() async {
+  Future<void> customService([Map? forSpecies]) async {
+    var doctorMode = catalogMode;
+    if (widget.role == 'DOCTOR') {
+      if (forSpecies == null) {
+        final picked = await showDialog<String>(
+          context: context,
+          builder: (context) => SimpleDialog(
+            title: Text(t('সেবা কোথায় দেবেন?', 'Where is the service given?')),
+            children: [
+              for (final m in ['HOME_VISIT', 'CLINIC_VISIT'])
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(context, m),
+                  child: Text(serviceModeName(m)),
+                ),
+            ],
+          ),
+        );
+        if (picked == null || !mounted) return;
+        doctorMode = picked;
+      }
+      if (!await ensureClinic(doctorMode) || !mounted) return;
+    }
     final v = await edit(t('নিজস্ব সেবা', 'Custom service'), {
       'title': t('সেবার নাম', 'Service title'),
       'description': t('সেবার বিবরণ', 'Description'),
@@ -1202,10 +1655,12 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
       );
       return;
     }
-    final species = (services['allowedSpecies'] as List? ?? [])
-        .whereType<String>()
-        .where((s) => ['cattle_goat', 'poultry_duck', 'pet'].contains(s))
-        .toList();
+    final species = widget.role == 'DOCTOR'
+        ? gigSpecies.map((s) => s['code'].toString()).toList()
+        : (services['allowedSpecies'] as List? ?? [])
+              .whereType<String>()
+              .where((s) => ['cattle_goat', 'poultry_duck', 'pet'].contains(s))
+              .toList();
     if (species.isEmpty) {
       setState(
         () => error = t(
@@ -1215,18 +1670,24 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
       );
       return;
     }
-    final chosenSpecies = await chooseSpecies(species);
+    final List<String>? chosenSpecies;
+    if (widget.role == 'DOCTOR') {
+      final one = forSpecies ?? await chooseGigSpecies(gigSpecies);
+      chosenSpecies = one == null ? null : [one['code'].toString()];
+    } else {
+      chosenSpecies = await chooseSpecies(species);
+    }
     if (chosenSpecies == null || !mounted) return;
     String? mode;
     if (widget.role == 'DOCTOR') {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: Text(t('হোম ভিজিট', 'Home visit')),
+          title: Text(serviceModeName(doctorMode)),
           content: Text(
             t(
-              'নিজস্ব সেবা হোম ভিজিট হিসেবে অ্যাডমিনের অনুমোদনের জন্য জমা হবে। অনলাইন পরামর্শের জন্য ক্যাটালগ ব্যবহার করুন।',
-              'Custom services require admin approval as home visits. Use the catalog for online consultations.',
+              'নিজস্ব সেবা অ্যাডমিনের অনুমোদনের পর গ্রাহক দেখতে পাবেন।',
+              'Customers see a custom service after admin approval.',
             ),
           ),
           actions: [
@@ -1242,7 +1703,7 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
         ),
       );
       if (confirmed != true || !mounted) return;
-      mode = 'HOME_VISIT';
+      mode = doctorMode;
     } else {
       mode = await showDialog<String>(
         context: context,
@@ -1360,6 +1821,9 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
               builder: (_) => ServiceConfiguration(
                 catalog: catalog ?? {...defaults, 'titleBn': item['title']},
                 offering: item,
+                instantPermission: item['mode'] == 'ONLINE_CONSULTATION'
+                    ? services['instantPermission'] == true
+                    : null,
                 baseUrl: widget.api.baseUrl,
                 english: widget.english,
                 onManageMedia: () => openServiceMedia(
@@ -1726,6 +2190,9 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.section == 'home_plan') {
+      return HomeVisitPlanPage(api: widget.api, english: widget.english);
+    }
     final ready = (availability['readiness'] as List? ?? []).whereType<Map>();
     if (widget.section == 'emergency_approval') {
       if (!loading && error == null) {
@@ -1817,6 +2284,9 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
           'catalog' => t('সেবা ক্যাটালগ', 'Service catalog'),
           'approvals' => t('সেবা অনুমোদন', 'Service approvals'),
           'service_controls' => t('সেবা চালু / বন্ধ', 'Service availability'),
+          'online_consultation' ||
+          'home_services' ||
+          'clinic_services' => t('সেবা ক্যাটালগ', 'Service catalog'),
           _ => t('পার্টনার সেটআপ', 'Partner setup'),
         }),
       ),
@@ -1845,8 +2315,25 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
                       const SizedBox(height: 12),
                       if (widget.section == 'services') ...[
                         for (final entry in {
+                          if (widget.role == 'DOCTOR')
+                            'online_consultation': t(
+                              'অনলাইন কনসালটেশন',
+                              'Online consultation',
+                            ),
+                          if (widget.role == 'DOCTOR')
+                            'home_services': t('হোম ভিজিট', 'Home visit'),
+                          if (widget.role == 'DOCTOR')
+                            'clinic_services': t(
+                              'ক্লিনিক সার্ভিস',
+                              'Clinic service',
+                            ),
+                          if (widget.role == 'DOCTOR')
+                            'home_plan': t(
+                              'হোম ভিজিটের শিডিউল',
+                              'Home visit schedule',
+                            ),
                           'offerings': t('আমার চলমান সেবা', 'My services'),
-                          if (widget.role != 'HEALTH_WORKER')
+                          if (widget.role == 'AI_TECHNICIAN')
                             'catalog': t('সেবা ক্যাটালগ', 'Service catalog'),
                           if (widget.role == 'DOCTOR')
                             'approvals': t(
@@ -1904,6 +2391,7 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
                         ),
                       if (widget.section == 'service_controls')
                         serviceControls(),
+                      if (doctorCatalog) doctorServiceCatalog(),
                       if (widget.role == 'DOCTOR' && showServices)
                         Card(
                           child: Padding(
@@ -1963,7 +2451,11 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
                                     ),
                                   ),
                                   trailing: const Icon(Icons.add),
-                                  onTap: busy ? null : addService,
+                                  onTap: busy
+                                      ? null
+                                      : widget.role == 'DOCTOR'
+                                      ? () => openServiceSection('catalog')
+                                      : addService,
                                 ),
                               if (setup)
                                 ListTile(
@@ -2162,7 +2654,7 @@ class _PartnerWorkspaceState extends State<PartnerWorkspace> {
                         const SizedBox(height: 16),
                       ],
                       if ((setup || widget.section == 'catalog') &&
-                          widget.role != 'HEALTH_WORKER')
+                          widget.role == 'AI_TECHNICIAN')
                         catalogSections(),
                       if (setup)
                         for (final r in ready)

@@ -2,7 +2,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/partner_review_colors.dart';
 
-/// A bordered document row with a separate preview and next-step action.
+/// A document row: the state mark on the left, what the paper is in the middle, and the one action that advances it
+/// on the right.
+///
+/// The mark carries the state by shape as well as colour — a tick for accepted, a clock for in review, a warning for
+/// changes requested — so the row still reads for someone who cannot tell the green from the amber.
 class DocumentStatusTile extends StatelessWidget {
   const DocumentStatusTile({
     super.key,
@@ -13,6 +17,8 @@ class DocumentStatusTile extends StatelessWidget {
     this.onPreview,
     this.onNext,
     this.note,
+    this.hint,
+    this.camera = false,
   });
 
   final String title;
@@ -22,86 +28,97 @@ class DocumentStatusTile extends StatelessWidget {
   final VoidCallback? onPreview, onNext;
   final String? note;
 
+  /// What the paper should show. Shown under the title until the paper is accepted.
+  final String? hint;
+
+  /// True for the papers the camera captures, so the action says what it will open.
+  final bool camera;
+
   String t(String bn, String en) => english ? en : bn;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final statusColor = PartnerReviewColors.of(context).forState(state);
-    final actionStyle = IconButton.styleFrom(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-    );
     final (label, statusIcon) = switch (state) {
-      'APPROVED' ||
-      'ACTIVE' => (t('অনুমোদিত', 'Approved'), Icons.verified_outlined),
+      'APPROVED' || 'ACTIVE' => (t('অনুমোদিত', 'Approved'), Icons.check),
       'PENDING_REVIEW' ||
       'PENDING_VERIFICATION' ||
-      'PENDING' => (t('যাচাই চলছে', 'In review'), Icons.schedule_outlined),
+      'PENDING' => (t('যাচাই চলছে', 'In review'), Icons.schedule),
       'REJECTED' => (
         t('সংশোধন প্রয়োজন', 'Changes requested'),
-        Icons.error_outline,
+        Icons.priority_high,
       ),
-      'SUSPENDED' => (t('স্থগিত', 'Suspended'), Icons.pause_circle_outline),
+      'SUSPENDED' => (t('স্থগিত', 'Suspended'), Icons.pause),
       _ => (t('জমা হয়নি', 'Not submitted'), Icons.upload_file_outlined),
     };
-    return Card(
+    final approved = state == 'APPROVED' || state == 'ACTIVE';
+    // The word is always written: the mark's colour and shape are a reading aid, never the only record of the state.
+    final caption = note != null && note!.isNotEmpty
+        ? note!
+        : (approved ? label : (hint ?? label));
+    final action = approved
+        ? (onPreview == null ? null : t('দেখুন', 'View'))
+        : camera
+        ? t('ছবি তুলুন', 'Capture')
+        : t('যোগ করুন', 'Add');
+    final actionCallback = approved ? onPreview : onNext;
+    return Container(
       margin: const EdgeInsets.only(bottom: 8),
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(4),
-        side: BorderSide(color: statusColor.withValues(alpha: 0.55)),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: theme.dividerColor),
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Icon(icon, color: statusColor),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 4),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(statusIcon, size: 16, color: statusColor),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: Text(
-                          label,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: statusColor,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (note != null && note!.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(note!, style: theme.textTheme.bodyMedium),
-                  ],
-                ],
-              ),
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: statusColor.withValues(alpha: 0.14),
             ),
-            if (onPreview != null)
-              IconButton(
-                style: actionStyle,
-                tooltip: t('নথি দেখুন', 'Preview document'),
-                onPressed: onPreview,
-                icon: const Icon(Icons.visibility_outlined),
+            child: Icon(
+              approved ? statusIcon : icon,
+              size: 22,
+              color: statusColor,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(caption, style: theme.textTheme.bodySmall),
+              ],
+            ),
+          ),
+          if (action != null && actionCallback != null) ...[
+            const SizedBox(width: 8),
+            OutlinedButton(
+              onPressed: actionCallback,
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(64, 40),
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                foregroundColor: theme.colorScheme.primary,
+                side: BorderSide(color: theme.colorScheme.primary),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
               ),
-            if (onNext != null)
-              IconButton(
-                style: actionStyle,
-                tooltip: t('পরের ধাপে যান', 'Open next step'),
-                onPressed: onNext,
-                icon: const Icon(Icons.arrow_forward),
-              ),
+              child: Text(action, style: theme.textTheme.labelLarge),
+            ),
           ],
-        ),
+        ],
       ),
     );
   }

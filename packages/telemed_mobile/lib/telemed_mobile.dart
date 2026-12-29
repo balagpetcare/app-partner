@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'telemed_tokens.g.dart';
 import 'telemed_theme.dart';
+import 'public_media_cache.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -31,6 +32,8 @@ export 'notification_inbox.dart';
 export 'public_media_cache.dart';
 export 'questionnaire_care.dart';
 export 'prescription_care.dart';
+export 'prescription_scan.dart';
+export 'prescription_verify.dart';
 export 'telemed_review.dart';
 export 'doctor_dashboard.dart';
 export 'doctor_request_detail.dart';
@@ -338,23 +341,55 @@ class TelemedAppointmentsPage extends StatefulWidget {
     required this.english,
     this.isDoctor = false,
     this.onBookDoctor,
+    this.animalArtwork,
+    this.focusConsultationId,
   });
   final TelemedRequest request;
   final TelemedDownload download;
   final bool english;
   final bool isDoctor;
   final ValueChanged<String>? onBookDoctor;
+
+  /// Species artwork owned by the host app: the shared package ships no species pictures. The callback
+  /// receives the registry species code and returns the image to draw; null falls back to a paw icon.
+  final ImageProvider Function(String? speciesCode)? animalArtwork;
+
+  /// Opens this consultation's details once the list has loaded (a tapped appointment notification).
+  final String? focusConsultationId;
   @override
   State<TelemedAppointmentsPage> createState() =>
       _TelemedAppointmentsPageState();
 }
 
+/// The chip a row is counted under. Every row lands in exactly one, so the chip counts add up.
+enum _ApptBucket { ongoing, upcoming, done, cancelled }
+
 class _TelemedAppointmentsPageState extends State<TelemedAppointmentsPage> {
+  static const _bangladesh = Duration(hours: 6);
+  static const _months = [
+    'জানুয়ারি',
+    'ফেব্রুয়ারি',
+    'মার্চ',
+    'এপ্রিল',
+    'মে',
+    'জুন',
+    'জুলাই',
+    'আগস্ট',
+    'সেপ্টেম্বর',
+    'অক্টোবর',
+    'নভেম্বর',
+    'ডিসেম্বর',
+  ];
+
   List<TelemedJson> appointments = [];
+  Map<String, String> speciesLabels = {};
+  final query = TextEditingController();
   Timer? timer;
-  bool loading = true, working = false;
+  bool loading = true, working = false, focusedOpened = false;
   String? error;
+  _ApptBucket? filter;
   String t(String bn, String en) => _t(widget.english, bn, en);
+
   @override
   void initState() {
     super.initState();
@@ -371,15 +406,17 @@ class _TelemedAppointmentsPageState extends State<TelemedAppointmentsPage> {
   @override
   void dispose() {
     timer?.cancel();
+    query.dispose();
     super.dispose();
   }
 
   Future<void> load({bool quiet = false}) async {
-    if (mounted && !quiet)
+    if (mounted && !quiet) {
       setState(() {
         loading = true;
         error = null;
       });
+    }
     try {
       final data = await Future.wait([
         widget.request('GET', '/api/telemed/appointments/mine'),
@@ -388,39 +425,219 @@ class _TelemedAppointmentsPageState extends State<TelemedAppointmentsPage> {
           '/api/telemed/instant/mine${widget.isDoctor ? '?role=doctor' : ''}',
         ),
       ]);
-      if (mounted)
-        setState(
-          () => appointments = [
-            ..._rows(data[0], 'appointments'),
-            for (final a in _rows(data[1], 'consultations'))
-              {
-                ...a,
-                '_instant': true,
-                'start': a['createdAt'],
-                'problem': a['intakeProblem'],
-              },
-          ],
+      var labels = speciesLabels;
+      try {
+        final catalog = await widget.request(
+          'GET',
+          '/api/telemed/animal-catalog',
         );
-    } catch (_) {
-      if (mounted)
-        setState(
-          () => error = t(
-            'অ্যাপয়েন্টমেন্ট পাওয়া যাচ্ছে না।',
-            'Could not load appointments.',
-          ),
-        );
-    } finally {
-      if (mounted) setState(() => loading = false);
+        labels = {
+          for (final s in _rows(catalog, 'species'))
+            if (s['code'] != null && s['label'] != null)
+              s['code'].toString().toUpperCase(): s['label'].toString(),
+        };
+      } catch (_) {
+        // Species names only decorate a card; an empty catalogue leaves the rest intact.
+      }
+      if (!mounted) return;
+      setState(() {
+        appointments = [
+          ..._rows(data[0], 'appointments'),
+          // Instant consultations arrive in their own shape; `_instant`, `start` and `problem` line
+          // them up with booked ones so one card builder and one details page serve both.
+          for (final a in _rows(data[1], 'consultations'))
+            {
+              ...a,
+              '_instant': true,
+              'start': a['createdAt'],
+              'problem': a['intakeProblem'],
+            },
+        ];
+        speciesLabels = labels;
+        loading = false;
+        error = null;
+      });
+      openFocused();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        loading = false;
+        error = careOffline(e)
+            ? t(
+                'ইন্টারনেট সংযোগ নেই। সংযোগ ফিরে এলে আবার চেষ্টা করুন।',
+                'No internet connection. Try again when you are back online.',
+              )
+            : t(
+                'অ্যাপয়েন্টমেন্ট লোড করা যায়নি। আবার চেষ্টা করুন।',
+                'Could not load appointments. Try again.',
+              );
+      });
     }
   }
 
-  String date(String? value) {
-    final d = DateTime.tryParse(value ?? '')
-        ?.toUtc()
-        .add(const Duration(hours: 6));
-    if (d == null) return t('সময় জানা নেই', 'Time unavailable');
-    return '${d.day}/${d.month}/${d.year} · ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+  /// Opens the consultation a notification pointed at, once.
+  void openFocused() {
+    final id = widget.focusConsultationId;
+    if (id == null || id.isEmpty || focusedOpened || !mounted) return;
+    final match = appointments.where((a) => a['id'] == id);
+    if (match.isEmpty) return;
+    focusedOpened = true;
+    final row = match.first;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) openDetails(row);
+    });
   }
+
+  String idOf(TelemedJson row) => row['id']?.toString() ?? '';
+  bool instantOf(TelemedJson row) => row['_instant'] == true;
+
+  String nameOf(TelemedJson row) {
+    final name = row['peerName']?.toString().trim() ?? '';
+    if (name.isNotEmpty) return name;
+    return widget.isDoctor ? t('রোগী', 'Patient') : t('ডাক্তার', 'Doctor');
+  }
+
+  String problemOf(TelemedJson row) => row['problem']?.toString().trim() ?? '';
+
+  String speciesOf(TelemedJson row) {
+    final code = row['intakeSpeciesCode']?.toString().toUpperCase() ?? '';
+    final fromServer = row['speciesName']?.toString().trim() ?? '';
+    if (fromServer.isNotEmpty && fromServer != code) return fromServer;
+    return speciesLabels[code] ?? fromServer;
+  }
+
+  String animalOf(TelemedJson row) {
+    final name = row['animalName']?.toString().trim() ?? '';
+    return name.isNotEmpty
+        ? name
+        : row['intakeAnimalType']?.toString().trim() ?? '';
+  }
+
+  int unreadOf(TelemedJson row) =>
+      (row['unread'] as num?)?.toInt().clamp(0, 999) ?? 0;
+
+  DateTime? atOf(TelemedJson row) =>
+      DateTime.tryParse(row['start']?.toString() ?? '')?.toUtc();
+
+  /// The chip a row belongs to.
+  ///
+  /// `SCHEDULED` stays upcoming even once its time has passed: the server owns joining and completion,
+  /// so calling it finished here would be a guess. An instant consultation stays ongoing until it is
+  /// completed or refunded — which is why instant requests nobody answered or closed still read চলমান.
+  /// An instant request that was never paid is not upcoming, though: nobody can join it, so it files
+  /// under cancelled rather than sitting at the top of the patient's list forever.
+  _ApptBucket? bucketOf(TelemedJson row) => switch (row['status']?.toString()) {
+    'PENDING_PAYMENT' when instantOf(row) => _ApptBucket.cancelled,
+    'IN_PROGRESS' || 'AWAITING_DOCTOR' => _ApptBucket.ongoing,
+    'SCHEDULED' || 'PENDING_PAYMENT' => _ApptBucket.upcoming,
+    'COMPLETED' || 'SETTLEMENT_ELIGIBLE' || 'SETTLED' => _ApptBucket.done,
+    'REFUNDED' ||
+    'REFUND_PENDING' ||
+    'EXPIRED' ||
+    'CANCELLED' ||
+    'DOCTOR_DECLINED' ||
+    'PAYMENT_FAILED' => _ApptBucket.cancelled,
+    _ => null,
+  };
+
+  /// Filtered and ordered for display. The doctor sees live work first, then everything newest first.
+  List<TelemedJson> get visible {
+    final text = query.text.trim().toLowerCase();
+    final list = appointments.where((row) {
+      if (filter != null && bucketOf(row) != filter) return false;
+      if (text.isEmpty) return true;
+      return [nameOf(row), animalOf(row), speciesOf(row), problemOf(row)].any(
+        (field) => field.toLowerCase().contains(text),
+      );
+    }).toList();
+    list.sort((a, b) {
+      if (widget.isDoctor) {
+        final live =
+            (bucketOf(a) == _ApptBucket.ongoing ? 0 : 1) -
+            (bucketOf(b) == _ApptBucket.ongoing ? 0 : 1);
+        if (live != 0) return live;
+      }
+      final left = atOf(a), right = atOf(b);
+      if (left == null) return right == null ? 0 : 1;
+      if (right == null) return -1;
+      return right.compareTo(left);
+    });
+    return list;
+  }
+
+  int countIn(_ApptBucket? bucket) => bucket == null
+      ? appointments.length
+      : appointments.where((a) => bucketOf(a) == bucket).length;
+
+  String bn(String value) => widget.english
+      ? value
+      : value.replaceAllMapped(
+          RegExp(r'[0-9]'),
+          (m) => '০১২৩৪৫৬৭৮৯'[int.parse(m[0]!)],
+        );
+
+  DateTime? local(DateTime? value) => value?.add(_bangladesh);
+
+  String clock(DateTime? value) {
+    final d = local(value);
+    if (d == null) return t('সময় জানা নেই', 'Time unavailable');
+    final hour = d.hour == 0 ? 12 : (d.hour > 12 ? d.hour - 12 : d.hour);
+    final suffix = d.hour < 12 ? t('পূর্বাহ্ন', 'AM') : t('অপরাহ্ন', 'PM');
+    return bn(
+      '${hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')} $suffix',
+    );
+  }
+
+  String dateLine(String? value) {
+    final d = local(DateTime.tryParse(value ?? ''));
+    if (d == null) return t('সময় জানা নেই', 'Time unavailable');
+    return bn(
+      '${d.day}/${d.month}/${d.year} · ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}',
+    );
+  }
+
+  /// The heading a card is grouped under: আজ, গতকাল, or the date itself.
+  String dayLabel(DateTime? value) {
+    final d = local(value);
+    if (d == null) return t('সময় জানা নেই', 'Time unavailable');
+    final now = local(DateTime.now().toUtc())!;
+    final day = DateTime(d.year, d.month, d.day);
+    final today = DateTime(now.year, now.month, now.day);
+    if (day == today) return t('আজ', 'Today');
+    if (day == today.subtract(const Duration(days: 1)))
+      return t('গতকাল', 'Yesterday');
+    return bn('${d.day} ${_months[d.month - 1]} ${d.year}');
+  }
+
+  String status(String? s) => switch (s) {
+    'PENDING_PAYMENT' => t('পেমেন্ট অপেক্ষমাণ', 'Payment pending'),
+    // The patient paid an instant request and nobody has answered: the doctor's queue, the patient's wait.
+    'AWAITING_DOCTOR' => widget.isDoctor
+        ? t('উত্তর দেওয়া বাকি', 'Waiting for you')
+        : t('ডাক্তারের উত্তরের অপেক্ষায়', 'Awaiting doctor'),
+    'SCHEDULED' => t('নির্ধারিত', 'Scheduled'),
+    'IN_PROGRESS' => t('চলমান', 'In progress'),
+    'PAYMENT_FAILED' => t('পেমেন্ট ব্যর্থ', 'Payment failed'),
+    'COMPLETED' => t('সম্পন্ন', 'Completed'),
+    'SETTLEMENT_ELIGIBLE' => t('নিষ্পত্তির যোগ্য', 'Settlement due'),
+    'SETTLED' => t('নিষ্পত্তি হয়েছে', 'Settled'),
+    'DOCTOR_DECLINED' => t('ডাক্তার গ্রহণ করেননি', 'Declined by doctor'),
+    'EXPIRED' => t('মেয়াদ শেষ', 'Expired'),
+    'REFUND_PENDING' => t('ফেরত প্রক্রিয়াধীন', 'Refund in progress'),
+    'REFUNDED' => t('ফেরত দেওয়া হয়েছে', 'Refunded'),
+    'CANCELLED' => t('বাতিল', 'Cancelled'),
+    _ => t('অবস্থা জানা নেই', 'Status unavailable'),
+  };
+
+  (Color, Color) statusPaint(ColorScheme colors, String? value) => switch (value) {
+    'IN_PROGRESS' => (colors.primaryContainer, colors.onPrimaryContainer),
+    'AWAITING_DOCTOR' || 'PENDING_PAYMENT' => (
+      colors.tertiaryContainer,
+      colors.onTertiaryContainer,
+    ),
+    'SCHEDULED' => (colors.secondaryContainer, colors.onSecondaryContainer),
+    _ => (colors.surfaceContainerHighest, colors.onSurfaceVariant),
+  };
 
   Future<void> openDetails(TelemedJson row) async {
     await Navigator.of(context).push(
@@ -432,10 +649,13 @@ class _TelemedAppointmentsPageState extends State<TelemedAppointmentsPage> {
           english: widget.english,
           isDoctor: widget.isDoctor,
           status: status,
-          date: date,
+          date: dateLine,
           action: action,
           openChat: openChat,
+          openPatientInfo: openPatientInfo,
+          openPrescription: openPrescription,
           openQuestionnaireBuilder: openQuestionnaireBuilder,
+          answerInstant: answerInstant,
           onBookDoctor: widget.onBookDoctor,
         ),
       ),
@@ -443,25 +663,6 @@ class _TelemedAppointmentsPageState extends State<TelemedAppointmentsPage> {
     if (mounted) await load(quiet: true);
   }
 
-  String status(String? s) => switch (s) {
-    'PENDING_PAYMENT' => t('পেমেন্ট অপেক্ষমাণ', 'Payment pending'),
-    'SCHEDULED' => t('নির্ধারিত', 'Scheduled'),
-    'IN_PROGRESS' => t('চলমান', 'In progress'),
-    'PAYMENT_FAILED' => t('পেমেন্ট ব্যর্থ', 'Payment failed'),
-    'COMPLETED' => t('সম্পন্ন', 'Completed'),
-    'AWAITING_DOCTOR' => t('ডাক্তারের উত্তরের অপেক্ষায়', 'Awaiting doctor'),
-    'DOCTOR_DECLINED' => t('ডাক্তার গ্রহণ করেননি', 'Declined by doctor'),
-    'EXPIRED' => t('মেয়াদ শেষ', 'Expired'),
-    'REFUNDED' => t('ফেরত দেওয়া হয়েছে', 'Refunded'),
-    _ => t('অবস্থা জানা নেই', 'Status unavailable'),
-  };
-
-  Color statusColor(ColorScheme colors, String? value) => switch (value) {
-    'IN_PROGRESS' => colors.primaryContainer,
-    'COMPLETED' || 'SCHEDULED' => colors.secondaryContainer,
-    'REFUNDED' || 'EXPIRED' || 'DOCTOR_DECLINED' => colors.surfaceContainerHigh,
-    _ => colors.tertiaryContainer,
-  };
   Future<void> action(
     TelemedJson row,
     bool verify, {
@@ -498,10 +699,9 @@ class _TelemedAppointmentsPageState extends State<TelemedAppointmentsPage> {
       working = true;
       error = null;
     });
-    final id = row['id'] as String;
+    final id = idOf(row);
     String? notice;
     try {
-      final instant = row['_instant'] == true;
       if (complete) {
         await widget.request('POST', '/api/telemed/service/$id/complete', {
           'withoutPrescription': true,
@@ -509,14 +709,14 @@ class _TelemedAppointmentsPageState extends State<TelemedAppointmentsPage> {
       } else if (verify) {
         final result = await widget.request(
           'POST',
-          instant
+          instantOf(row)
               ? '/api/telemed/instant/consultations/$id/verify-payment'
               : '/api/telemed/appointments/$id/verify-payment',
         );
         if (result['status'] == 'PENDING_PAYMENT')
           notice = t('পেমেন্ট এখনও যাচাই হয়নি।', 'Payment is still pending.');
       } else {
-        if (!instant)
+        if (!instantOf(row))
           await widget.request('POST', '/api/telemed/appointments/$id/join');
         if (mounted)
           await startTelemedCall(
@@ -548,7 +748,7 @@ class _TelemedAppointmentsPageState extends State<TelemedAppointmentsPage> {
     if (working) return;
     setState(() => working = true);
     try {
-      final id = row['id'] as String;
+      final id = idOf(row);
       final c = await widget.request(
         'GET',
         '/api/telemed/chat/consultations/$id/conversation',
@@ -562,9 +762,7 @@ class _TelemedAppointmentsPageState extends State<TelemedAppointmentsPage> {
             english: widget.english,
             conversationId: c['id'] as String,
             consultationId: id,
-            peer:
-                (c['peer'] as Map?)?['name']?.toString() ??
-                t('অংশগ্রহণকারী', 'Participant'),
+            peer: (c['peer'] as Map?)?['name']?.toString() ?? nameOf(row),
           ),
         ),
       );
@@ -576,7 +774,33 @@ class _TelemedAppointmentsPageState extends State<TelemedAppointmentsPage> {
         );
     } finally {
       if (mounted) setState(() => working = false);
+      if (mounted) await load(quiet: true);
     }
+  }
+
+  Future<void> openPatientInfo(TelemedJson row) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TelemedPatientSummaryPage(
+          request: widget.request,
+          english: widget.english,
+          consultationId: idOf(row),
+          onPrescription: () => openPrescription(row),
+        ),
+      ),
+    );
+  }
+
+  Future<void> openPrescription(TelemedJson row) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TelemedPrescriptionPage(
+          request: widget.request,
+          english: widget.english,
+          consultationId: idOf(row),
+        ),
+      ),
+    );
   }
 
   Future<void> openQuestionnaireBuilder(TelemedJson row) async {
@@ -586,7 +810,7 @@ class _TelemedAppointmentsPageState extends State<TelemedAppointmentsPage> {
         builder: (_) => TelemedQuestionnaireBuilderPage(
           request: widget.request,
           english: widget.english,
-          consultationId: row['id'] as String,
+          consultationId: idOf(row),
           speciesCode: row['intakeSpeciesCode'] as String?,
           speciesLabel: null,
         ),
@@ -600,7 +824,7 @@ class _TelemedAppointmentsPageState extends State<TelemedAppointmentsPage> {
     bool chat = false,
   }) async {
     if (working) return;
-    final id = row['id'] as String;
+    final id = idOf(row);
     if (video == null && !chat) {
       final confirmed = await showDialog<bool>(
         context: context,
@@ -671,119 +895,737 @@ class _TelemedAppointmentsPageState extends State<TelemedAppointmentsPage> {
     }
   }
 
+  /// A booked appointment can be joined from five minutes before it starts until it ends; the server
+  /// enforces the same window, so the button and the request agree.
+  bool canJoin(TelemedJson row) {
+    final status = row['status']?.toString();
+    if (instantOf(row) || (status != 'SCHEDULED' && status != 'IN_PROGRESS'))
+      return false;
+    final start = atOf(row);
+    if (start == null) return false;
+    final end = DateTime.tryParse(row['end']?.toString() ?? '')?.toUtc();
+    final now = DateTime.now().toUtc();
+    return now.isAfter(start.subtract(const Duration(minutes: 5))) &&
+        (end == null || now.isBefore(end));
+  }
+
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(t('আমার অ্যাপয়েন্টমেন্ট', 'My appointments'))),
-    body: RefreshIndicator(
-      onRefresh: load,
-      child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(TelemedTokens.spaceLG),
-        children: [
-          Text(
-            t('সময় বাংলাদেশ সময় অনুযায়ী', 'Times are in Bangladesh time'),
+  Widget build(BuildContext context) => TelemedTheme(
+    child: Builder(builder: _buildTelemedContent),
+  );
+
+  Widget _buildTelemedContent(BuildContext context) {
+    final colors = TelemedTheme.of(context).colorScheme;
+    final theme = TelemedTheme.of(context);
+    final list = visible;
+    final rows = <Widget>[];
+    String? lastDay;
+    for (final row in list) {
+      final day = dayLabel(atOf(row));
+      if (day != lastDay) {
+        rows.add(_dayHeader(context, day, first: lastDay == null));
+        lastDay = day;
+      }
+      rows.add(_card(context, row));
+    }
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          widget.isDoctor
+              ? t('পরামর্শের অ্যাপয়েন্টমেন্ট', 'Consultation appointments')
+              : t('আমার অ্যাপয়েন্টমেন্ট', 'My appointments'),
+        ),
+      ),
+      backgroundColor: colors.surface,
+      body: RefreshIndicator(
+        onRefresh: () => load(quiet: true),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(
+            TelemedTokens.spaceLG,
+            TelemedTokens.spaceMD,
+            TelemedTokens.spaceLG,
+            TelemedTokens.spaceXXL,
           ),
-          if (loading || working) const LinearProgressIndicator(),
-          if (error != null)
-            Text(
-              error!,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-          if (!loading && appointments.isEmpty)
-            Text(t('কোনো অ্যাপয়েন্টমেন্ট নেই।', 'No appointments yet.')),
-          for (final a in appointments)
-            Card(
-              color: statusColor(
-                Theme.of(context).colorScheme,
-                a['status'] as String?,
+          children: [
+            TextField(
+              controller: query,
+              textInputAction: TextInputAction.search,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                hintText: t(
+                  'নাম, প্রাণী বা সমস্যা খুঁজুন',
+                  'Search name, animal or problem',
+                ),
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: query.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: t('মুছুন', 'Clear'),
+                        onPressed: () => setState(query.clear),
+                        icon: const Icon(Icons.close),
+                      ),
               ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-                side: BorderSide(
-                  color: Theme.of(context).colorScheme.outlineVariant,
+            ),
+            const SizedBox(height: TelemedTokens.spaceMD),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _chip(context, null, t('সব', 'All')),
+                  _chip(context, _ApptBucket.ongoing, t('চলমান', 'Ongoing')),
+                  _chip(context, _ApptBucket.upcoming, t('আসন্ন', 'Upcoming')),
+                  _chip(context, _ApptBucket.done, t('সম্পন্ন', 'Completed')),
+                  _chip(
+                    context,
+                    _ApptBucket.cancelled,
+                    t('বাতিল/ফেরত', 'Cancelled/refunded'),
+                  ),
+                ],
+              ),
+            ),
+            if (widget.isDoctor) ...[
+              const SizedBox(height: TelemedTokens.spaceMD),
+              _summary(context),
+            ],
+            const SizedBox(height: TelemedTokens.spaceSM),
+            if (working) const LinearProgressIndicator(minHeight: 2),
+            if (error != null) _errorPanel(context, error!),
+            if (loading && appointments.isEmpty) ...[
+              const SizedBox(height: TelemedTokens.spaceMD),
+              for (var i = 0; i < 3; i++) const _ApptSkeletonCard(),
+            ],
+            if (!loading && appointments.isEmpty && error == null)
+              _emptyPanel(
+                context,
+                t('এখনও কোনো অ্যাপয়েন্টমেন্ট নেই।', 'No appointments yet.'),
+                t(
+                  'ডাক্তার খুঁজে অ্যাপয়েন্টমেন্ট নিলে সেটি এখানে দেখা যাবে।',
+                  'An appointment you book with a doctor shows up here.',
                 ),
               ),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(20),
-                onTap: () => openDetails(a),
-                child: Padding(
-                  padding: const EdgeInsets.all(TelemedTokens.spaceLG),
-                  child: Row(
-                    children: [
-                      CircleAvatar(
-                        radius: 24,
-                        backgroundColor: Theme.of(context)
-                            .colorScheme
-                            .primaryContainer,
-                        foregroundColor: Theme.of(context)
-                            .colorScheme
-                            .onPrimaryContainer,
-                        child: Text(
-                          ((a['peerName']?.toString() ?? t('ডাক্তার', 'Doctor'))
-                                      .trim()
-                                      .characters
-                                      .firstOrNull ??
-                                  '?')
-                              .toUpperCase(),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              a['peerName']?.toString() ??
-                                  t('ডাক্তার', 'Doctor'),
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              '${a['_instant'] == true ? t('জরুরি পরামর্শ', 'Instant consultation') : t('অ্যাপয়েন্টমেন্ট', 'Appointment')} · ${date(a['start'] as String?)}',
-                              style: Theme.of(context).textTheme.bodyMedium
-                                  ?.copyWith(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurfaceVariant,
-                                  ),
-                            ),
-                            const SizedBox(height: 8),
-                            Align(
-                              alignment: AlignmentDirectional.centerStart,
-                              child: Chip(
-                                label: Text(status(a['status'] as String?)),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (a['_instant'] == true &&
-                          a['status'] == 'AWAITING_DOCTOR' &&
-                          widget.isDoctor) ...[
-                        const SizedBox(height: 8),
-                        FilledButton.icon(
-                          onPressed: working
-                              ? null
-                              : () => answerInstant(a, video: true),
-                          icon: const Icon(Icons.videocam_outlined),
-                          label: Text(t('ভিডিও কল', 'Video call')),
-                        ),
-                      ],
-                      if (a['status'] == 'IN_PROGRESS')
-                        TextButton.icon(
-                          onPressed: working ? null : () => openChat(a),
-                          icon: const Icon(Icons.forum_outlined),
-                          label: Text(t('বার্তা', 'Messages')),
-                        ),
-                    ],
+            if (!loading && appointments.isNotEmpty && list.isEmpty)
+              _emptyPanel(
+                context,
+                t('কিছু পাওয়া যায়নি।', 'Nothing matches.'),
+                t(
+                  'খোঁজা বা ফিল্টার বদলে আবার দেখুন।',
+                  'Change the search or filter to see more.',
+                ),
+              ),
+            ...rows,
+            if (appointments.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: TelemedTokens.spaceMD),
+                child: Text(
+                  t(
+                    'সময় বাংলাদেশ সময় অনুযায়ী',
+                    'Times are in Bangladesh time',
+                  ),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
                   ),
                 ),
               ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _chip(BuildContext context, _ApptBucket? value, String label) {
+    final theme = TelemedTheme.of(context);
+    final colors = theme.colorScheme;
+    final selected = filter == value;
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(end: TelemedTokens.spaceSM),
+      child: ChoiceChip(
+        selected: selected,
+        onSelected: (_) => setState(() => filter = value),
+        showCheckmark: false,
+        selectedColor: colors.primaryContainer,
+        backgroundColor: colors.surface,
+        side: BorderSide(
+          color: selected ? colors.primary : colors.outlineVariant,
+        ),
+        label: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected
+                    ? colors.onPrimaryContainer
+                    : colors.onSurfaceVariant,
+              ),
             ),
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              decoration: BoxDecoration(
+                color: selected
+                    ? colors.primary
+                    : colors.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(TelemedTokens.radiusPill),
+              ),
+              child: Text(
+                bn('${countIn(value)}'),
+                style: theme.textTheme.labelSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: selected ? colors.onPrimary : colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The doctor's day at a glance: what is booked today, what is live, who is waiting for an answer.
+  Widget _summary(BuildContext context) {
+    final today = local(DateTime.now().toUtc())!;
+    final bookedToday = appointments.where((row) {
+      final at = local(atOf(row));
+      return at != null &&
+          at.year == today.year &&
+          at.month == today.month &&
+          at.day == today.day;
+    }).length;
+    return Row(
+      children: [
+        _stat(
+          context,
+          t('আজ', 'Today'),
+          bn('$bookedToday'),
+          Icons.event_available_outlined,
+        ),
+        const SizedBox(width: TelemedTokens.spaceMD),
+        _stat(
+          context,
+          t('চলমান', 'Ongoing'),
+          bn('${countIn(_ApptBucket.ongoing)}'),
+          Icons.pending_actions_outlined,
+        ),
+        const SizedBox(width: TelemedTokens.spaceMD),
+        _stat(
+          context,
+          t('অপেক্ষমাণ', 'Waiting'),
+          bn('${appointments.where((r) => r['status'] == 'AWAITING_DOCTOR').length}'),
+          Icons.hourglass_empty,
+        ),
+      ],
+    );
+  }
+
+  Widget _stat(
+    BuildContext context,
+    String label,
+    String value,
+    IconData icon,
+  ) {
+    final theme = TelemedTheme.of(context);
+    final colors = theme.colorScheme;
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.all(TelemedTokens.spaceMD),
+        decoration: BoxDecoration(
+          color: colors.surface,
+          borderRadius: BorderRadius.circular(TelemedTokens.radiusCard),
+          border: Border.all(color: colors.outlineVariant),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, size: 18, color: colors.primary),
+            const SizedBox(height: 6),
+            Text(
+              value,
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: colors.onSurface,
+              ),
+            ),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _dayHeader(BuildContext context, String label, {bool first = false}) {
+    final theme = TelemedTheme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: EdgeInsets.only(
+        top: first ? TelemedTokens.spaceMD : TelemedTokens.spaceLG,
+        bottom: TelemedTokens.spaceSM,
+      ),
+      child: Row(
+        children: [
+          Text(
+            label,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: colors.onSurface,
+            ),
+          ),
+          const SizedBox(width: TelemedTokens.spaceMD),
+          Expanded(child: Divider(color: colors.outlineVariant, height: 1)),
         ],
       ),
-    ),
+    );
+  }
+
+  Widget _errorPanel(BuildContext context, String message) {
+    final colors = TelemedTheme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: TelemedTokens.spaceSM),
+      padding: const EdgeInsets.all(TelemedTokens.spaceMD),
+      decoration: BoxDecoration(
+        color: colors.errorContainer,
+        borderRadius: BorderRadius.circular(TelemedTokens.radiusCard),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.error_outline, color: colors.onErrorContainer),
+          const SizedBox(width: TelemedTokens.spaceMD),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(color: colors.onErrorContainer),
+            ),
+          ),
+          TextButton(
+            onPressed: () => load(),
+            child: Text(t('আবার চেষ্টা করুন', 'Retry')),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _emptyPanel(BuildContext context, String title, String body) {
+    final theme = TelemedTheme.of(context);
+    final colors = theme.colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(top: TelemedTokens.spaceLG),
+      padding: const EdgeInsets.all(TelemedTokens.spaceXL),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(TelemedTokens.radiusCard),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Column(
+        children: [
+          Icon(
+            Icons.calendar_month_outlined,
+            size: 40,
+            color: colors.primary,
+          ),
+          const SizedBox(height: TelemedTokens.spaceMD),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: colors.onSurface,
+            ),
+          ),
+          const SizedBox(height: TelemedTokens.spaceXS),
+          Text(
+            body,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _card(BuildContext context, TelemedJson row) {
+    final theme = TelemedTheme.of(context);
+    final colors = theme.colorScheme;
+    final (badgeBg, badgeFg) = statusPaint(colors, row['status']?.toString());
+    final live = bucketOf(row) == _ApptBucket.ongoing;
+    final state = row['status']?.toString();
+    final species = speciesOf(row);
+    final animal = animalOf(row);
+    final fee = row['feeBdt']?.toString() ?? '';
+    final unread = unreadOf(row);
+    final answerable =
+        widget.isDoctor && instantOf(row) && state == 'AWAITING_DOCTOR';
+    final waitingPayment = state == 'PENDING_PAYMENT';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: TelemedTokens.spaceMD),
+      child: Material(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(TelemedTokens.radiusCard),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(TelemedTokens.radiusCard),
+          onTap: () => openDetails(row),
+          child: Container(
+            padding: const EdgeInsets.all(TelemedTokens.spaceLG),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(TelemedTokens.radiusCard),
+              border: Border.all(
+                color: live ? colors.primary : colors.outlineVariant,
+                width: live ? 1.5 : 1,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _avatar(context, row),
+                    const SizedBox(width: TelemedTokens.spaceMD),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  nameOf(row),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    color: colors.onSurface,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: TelemedTokens.spaceSM),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: badgeBg,
+                                  borderRadius: BorderRadius.circular(
+                                    TelemedTokens.radiusPill,
+                                  ),
+                                ),
+                                child: Text(
+                                  status(state),
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    color: badgeFg,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            [
+                              instantOf(row)
+                                  ? t('জরুরি পরামর্শ', 'Instant consultation')
+                                  : t('অ্যাপয়েন্টমেন্ট', 'Appointment'),
+                              '${dayLabel(atOf(row))} · ${clock(atOf(row))}',
+                            ].join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                          if (widget.isDoctor && problemOf(row).isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              problemOf(row),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: colors.onSurface,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: TelemedTokens.spaceMD),
+                Row(
+                  children: [
+                    _speciesThumb(context, row),
+                    const SizedBox(width: TelemedTokens.spaceSM),
+                    Expanded(
+                      child: Text(
+                        [animal, species].where((s) => s.isNotEmpty).join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    if (fee.isNotEmpty)
+                      Text(
+                        '৳ ${bn(fee)}',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: colors.onSurface,
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: TelemedTokens.spaceMD),
+                Row(
+                  children: [
+                    if (answerable) ...[
+                      FilledButton.icon(
+                        onPressed: working
+                            ? null
+                            : () => answerInstant(row, video: true),
+                        icon: const Icon(Icons.videocam_outlined, size: 18),
+                        label: Text(t('ভিডিও কল', 'Video call')),
+                      ),
+                      const SizedBox(width: TelemedTokens.spaceXS),
+                      IconButton(
+                        tooltip: t('প্রত্যাখ্যান', 'Decline'),
+                        onPressed: working ? null : () => answerInstant(row),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ] else if (waitingPayment && widget.isDoctor)
+                      FilledButton.icon(
+                        onPressed: working ? null : () => action(row, true),
+                        icon: const Icon(Icons.verified_outlined, size: 18),
+                        label: Text(t('পেমেন্ট যাচাই', 'Verify payment')),
+                      )
+                    else if (canJoin(row))
+                      FilledButton.icon(
+                        onPressed: working ? null : () => action(row, false),
+                        icon: const Icon(Icons.videocam_outlined, size: 18),
+                        label: Text(t('কলে যোগ দিন', 'Join call')),
+                      )
+                    else
+                      OutlinedButton.icon(
+                        onPressed: working ? null : () => openChat(row),
+                        icon: const Icon(Icons.forum_outlined, size: 18),
+                        label: Text(t('বার্তা', 'Message')),
+                      ),
+                    if (unread > 0) ...[
+                      const SizedBox(width: TelemedTokens.spaceSM),
+                      _unreadBadge(context, unread),
+                    ],
+                    const Spacer(),
+                    if (!widget.isDoctor)
+                      Icon(Icons.chevron_right, color: colors.onSurfaceVariant),
+                  ],
+                ),
+                if (widget.isDoctor) ...[
+                  const SizedBox(height: TelemedTokens.spaceXS),
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: Wrap(
+                      spacing: TelemedTokens.spaceXS,
+                      children: [
+                        _quick(
+                          context,
+                          Icons.forum_outlined,
+                          t('বার্তা', 'Messages'),
+                          () => openChat(row),
+                        ),
+                        _quick(
+                          context,
+                          Icons.folder_shared_outlined,
+                          t('রোগীর তথ্য', 'Patient info'),
+                          () => openPatientInfo(row),
+                        ),
+                        _quick(
+                          context,
+                          Icons.assignment_outlined,
+                          t('প্রেসক্রিপশন', 'Prescription'),
+                          () => openPrescription(row),
+                        ),
+                        _quick(
+                          context,
+                          Icons.quiz_outlined,
+                          t('প্রশ্নপত্র', 'Question form'),
+                          () => openQuestionnaireBuilder(row),
+                        ),
+                        if (state == 'IN_PROGRESS')
+                          _quick(
+                            context,
+                            Icons.task_alt,
+                            t('শেষ করুন', 'Complete'),
+                            () => action(row, false, complete: true),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _quick(
+    BuildContext context,
+    IconData icon,
+    String tooltip,
+    VoidCallback onPressed,
+  ) => IconButton(
+    tooltip: tooltip,
+    onPressed: working ? null : onPressed,
+    visualDensity: VisualDensity.compact,
+    icon: Icon(icon, size: 20),
   );
+
+  Widget _unreadBadge(BuildContext context, int count) {
+    final theme = TelemedTheme.of(context);
+    final colors = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: colors.primary,
+        borderRadius: BorderRadius.circular(TelemedTokens.radiusPill),
+      ),
+      child: Text(
+        bn(count > 99 ? '99+' : '$count'),
+        style: theme.textTheme.labelSmall?.copyWith(
+          fontWeight: FontWeight.w700,
+          color: colors.onPrimary,
+        ),
+      ),
+    );
+  }
+
+  /// The peer's photo, with their initial drawn instead until (or if) the picture loads.
+  Widget _avatar(BuildContext context, TelemedJson row) {
+    final theme = TelemedTheme.of(context);
+    final colors = theme.colorScheme;
+    final name = nameOf(row).trim();
+    final initial = name.isEmpty ? '?' : name.characters.first.toUpperCase();
+    final fallback = ColoredBox(
+      color: colors.primaryContainer,
+      child: Center(
+        child: Text(
+          initial,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+            color: colors.onPrimaryContainer,
+          ),
+        ),
+      ),
+    );
+    final url = row['peerAvatarUrl']?.toString().trim() ?? '';
+    return ClipOval(
+      child: SizedBox(
+        width: 44,
+        height: 44,
+        child: url.isEmpty
+            ? fallback
+            : Image(
+                image: publicMediaImage(url),
+                fit: BoxFit.cover,
+                excludeFromSemantics: true,
+                errorBuilder: (_, _, _) => fallback,
+              ),
+      ),
+    );
+  }
+
+  Widget _speciesThumb(BuildContext context, TelemedJson row) {
+    final theme = TelemedTheme.of(context);
+    final colors = theme.colorScheme;
+    final provider = widget.animalArtwork?.call(
+      row['intakeSpeciesCode']?.toString(),
+    );
+    final placeholder = ColoredBox(
+      color: colors.surfaceContainerHighest,
+      child: Center(
+        child: Icon(
+          Icons.pets_outlined,
+          size: 16,
+          color: colors.onSurfaceVariant,
+        ),
+      ),
+    );
+    return SizedBox(
+      width: 28,
+      height: 28,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(TelemedTokens.radiusControl),
+        child: provider == null
+            ? placeholder
+            : Image(
+                image: provider,
+                fit: BoxFit.cover,
+                excludeFromSemantics: true,
+                errorBuilder: (_, _, _) => placeholder,
+              ),
+      ),
+    );
+  }
+}
+
+/// Three placeholder cards while the first load is in flight, so the page has shape before data.
+class _ApptSkeletonCard extends StatelessWidget {
+  const _ApptSkeletonCard();
+  @override
+  Widget build(BuildContext context) {
+    final colors = TelemedTheme.of(context).colorScheme;
+    Widget bar(double width, double height) => Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(6),
+      ),
+    );
+    return Container(
+      margin: const EdgeInsets.only(bottom: TelemedTokens.spaceMD),
+      padding: const EdgeInsets.all(TelemedTokens.spaceLG),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(TelemedTokens.radiusCard),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerHighest,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: TelemedTokens.spaceMD),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                bar(120, 12),
+                const SizedBox(height: 8),
+                bar(180, 10),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _TelemedAppointmentDetail extends StatelessWidget {
@@ -797,7 +1639,10 @@ class _TelemedAppointmentDetail extends StatelessWidget {
     required this.date,
     required this.action,
     required this.openChat,
+    required this.openPatientInfo,
+    required this.openPrescription,
     required this.openQuestionnaireBuilder,
+    required this.answerInstant,
     this.onBookDoctor,
   });
   final TelemedJson row;
@@ -809,7 +1654,11 @@ class _TelemedAppointmentDetail extends StatelessWidget {
   final Future<void> Function(TelemedJson, bool, {bool video, bool complete})
   action;
   final Future<void> Function(TelemedJson) openChat;
+  final Future<void> Function(TelemedJson) openPatientInfo;
+  final Future<void> Function(TelemedJson) openPrescription;
   final Future<void> Function(TelemedJson) openQuestionnaireBuilder;
+  final Future<void> Function(TelemedJson, {bool? video, bool chat})
+  answerInstant;
   final ValueChanged<String>? onBookDoctor;
   String t(String bn, String en) => _t(english, bn, en);
 
@@ -819,6 +1668,10 @@ class _TelemedAppointmentDetail extends StatelessWidget {
     final currentStatus = row['status'] as String?;
     final name = row['peerName']?.toString() ?? t('ডাক্তার', 'Doctor');
     final profileId = row['peerDoctorProfileId']?.toString();
+    final subject = [row['animalName'], row['speciesName']]
+        .map((v) => v?.toString().trim() ?? '')
+        .where((v) => v.isNotEmpty)
+        .join(' · ');
     final tappable =
         !isDoctor &&
         onBookDoctor != null &&
@@ -899,9 +1752,10 @@ class _TelemedAppointmentDetail extends StatelessWidget {
             context,
             Icons.payments_outlined,
             t('ফি ও পেমেন্ট', 'Fee and payment'),
-            row['feeBdt']?.toString() ??
-                t('তথ্য পাওয়া যায়নি', 'Not available'),
+            '৳ ${row['feeBdt']?.toString() ?? t('তথ্য পাওয়া যায়নি', 'Not available')}',
           ),
+          if (subject.isNotEmpty)
+            _detailRow(context, Icons.pets_outlined, t('প্রাণী', 'Animal'), subject),
           if (row['problem'] is String && (row['problem'] as String).isNotEmpty)
             _detailRow(
               context,
@@ -915,6 +1769,27 @@ class _TelemedAppointmentDetail extends StatelessWidget {
               onPressed: () => action(row, true),
               child: Text(t('পেমেন্ট যাচাই', 'Verify payment')),
             ),
+          if (isDoctor &&
+              row['_instant'] == true &&
+              currentStatus == 'AWAITING_DOCTOR') ...[
+            FilledButton.icon(
+              onPressed: () => _answer(context, video: true),
+              icon: const Icon(Icons.videocam_outlined),
+              label: Text(t('ভিডিও কলে উত্তর দিন', 'Answer with video')),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () => _answer(context, video: false),
+              icon: const Icon(Icons.call_outlined),
+              label: Text(t('অডিও কলে উত্তর দিন', 'Answer with audio')),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () => _answer(context, video: null, chat: true),
+              icon: const Icon(Icons.forum_outlined),
+              label: Text(t('শুধু বার্তায় উত্তর দিন', 'Answer in chat')),
+            ),
+          ],
           if (currentStatus == 'SCHEDULED' ||
               currentStatus == 'IN_PROGRESS') ...[
             FilledButton.icon(
@@ -955,9 +1830,42 @@ class _TelemedAppointmentDetail extends StatelessWidget {
               icon: const Icon(Icons.chat_outlined),
               label: Text(t('চ্যাট ইতিহাস', 'Chat history')),
             ),
+          if (isDoctor) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () => openPatientInfo(row),
+              icon: const Icon(Icons.folder_shared_outlined),
+              label: Text(t('রোগীর তথ্য', 'Patient details')),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () => openPrescription(row),
+              icon: const Icon(Icons.assignment_outlined),
+              label: Text(t('প্রেসক্রিপশন লিখুন', 'Write prescription')),
+            ),
+            if (currentStatus == 'IN_PROGRESS') ...[
+              const SizedBox(height: 8),
+              TextButton.icon(
+                onPressed: () => action(row, false, complete: true),
+                icon: const Icon(Icons.task_alt),
+                label: Text(t('পরামর্শ শেষ করুন', 'Complete consultation')),
+              ),
+            ],
+          ],
         ],
       ),
     );
+  }
+
+  /// Answers from the details page: the list underneath reloads when this page closes, so the buttons
+  /// hand the work back to it rather than leaving a stale detail open over a running call.
+  Future<void> _answer(
+    BuildContext context, {
+    required bool? video,
+    bool chat = false,
+  }) async {
+    Navigator.of(context).pop();
+    await answerInstant(row, video: video, chat: chat);
   }
 
   Widget _detailRow(
@@ -1033,16 +1941,88 @@ class _TelemedCallMonitorState extends State<TelemedCallMonitor>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    TelemedPush.openInbox.addListener(openInbox);
-    TelemedPush.openAppointments.addListener(openAppointments);
+    TelemedPush.deepLink.addListener(handleLink);
     TelemedPush.incomingEvent.addListener(onPush);
     if (widget.enabled) unawaited(TelemedPush.start(widget.request));
     timer = Timer.periodic(const Duration(seconds: 5), (_) => check());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       check();
-      openInbox();
-      openAppointments();
+      handleLink();
     });
+  }
+
+  void handleLink() {
+    final link = TelemedPush.deepLink.value;
+    if (!mounted || link == null) return;
+    TelemedPush.deepLink.value = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(route(link));
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  /// Opens the page a tapped notification points at.
+  ///
+  /// Routing is deliberately independent of [TelemedCallMonitor.enabled]: that flag gates call
+  /// polling for partners without a doctor profile, and a shared prescription or an appointment is
+  /// still theirs to open.
+  Future<void> route(TelemedLink link) async {
+    switch (link.target) {
+      case TelemedLinkTarget.home:
+        Navigator.of(context).popUntil((r) => r.isFirst);
+      case TelemedLinkTarget.inbox:
+        openInbox();
+      case TelemedLinkTarget.appointments:
+        openAppointments(link.consultationId);
+      case TelemedLinkTarget.chat:
+        await openConversation(link);
+      case TelemedLinkTarget.chatItem:
+        await openConversation(link);
+    }
+  }
+
+  Future<void> openConversation(TelemedLink link) async {
+    final consultationId = link.consultationId;
+    if (consultationId == null || consultationId.isEmpty) return openInbox();
+    try {
+      final c = await widget.request(
+        'GET',
+        '/api/telemed/chat/consultations/${Uri.encodeComponent(consultationId)}/conversation',
+      );
+      if (!mounted) return;
+      final conversationId = c['id']?.toString();
+      if (conversationId == null || conversationId.isEmpty) return openInbox();
+      final peer = (c['peer'] as Map?)?['name']?.toString();
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => TelemedChatPage(
+            request: widget.request,
+            download: widget.download,
+            english: widget.english,
+            conversationId: conversationId,
+            consultationId: consultationId,
+            peer: peer?.isNotEmpty == true
+                ? peer!
+                : _t(widget.english, 'অংশগ্রহণকারী', 'Participant'),
+            initialMessageId: link.messageId,
+          ),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(
+            _t(
+              widget.english,
+              'কথোপকথন খোলা যায়নি। ইনবক্স থেকে আবার চেষ্টা করুন।',
+              'Could not open the conversation. Try again from the inbox.',
+            ),
+          ),
+        ),
+      );
+      openInbox();
+    }
   }
 
   void onPush() {
@@ -1055,8 +2035,7 @@ class _TelemedCallMonitorState extends State<TelemedCallMonitor>
   }
 
   void openInbox() {
-    if (!mounted || !widget.enabled || !TelemedPush.openInbox.value) return;
-    TelemedPush.openInbox.value = false;
+    if (!mounted || !widget.enabled) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       Navigator.of(context).push(
@@ -1076,10 +2055,8 @@ class _TelemedCallMonitorState extends State<TelemedCallMonitor>
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  void openAppointments() {
-    if (!mounted || !widget.enabled || !TelemedPush.openAppointments.value)
-      return;
-    TelemedPush.openAppointments.value = false;
+  void openAppointments([String? focusConsultationId]) {
+    if (!mounted) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       Navigator.of(context).push(
@@ -1089,6 +2066,7 @@ class _TelemedCallMonitorState extends State<TelemedCallMonitor>
             download: widget.download,
             english: widget.english,
             isDoctor: widget.isDoctor,
+            focusConsultationId: focusConsultationId,
           ),
         ),
       );
@@ -1250,7 +2228,9 @@ class _TelemedCallMonitorState extends State<TelemedCallMonitor>
     if (widget.enabled != oldWidget.enabled) {
       if (widget.enabled) {
         unawaited(TelemedPush.start(widget.request));
-        WidgetsBinding.instance.addPostFrameCallback((_) => openInbox());
+        // A link tapped while signed out waited for this: the dashboard is only built once the user
+        // is authenticated.
+        WidgetsBinding.instance.addPostFrameCallback((_) => handleLink());
       } else {
         unawaited(TelemedPush.stop());
       }
@@ -1377,8 +2357,7 @@ class _TelemedCallMonitorState extends State<TelemedCallMonitor>
   void dispose() {
     timer?.cancel();
     callCoverTimer?.cancel();
-    TelemedPush.openInbox.removeListener(openInbox);
-    TelemedPush.openAppointments.removeListener(openAppointments);
+    TelemedPush.deepLink.removeListener(handleLink);
     TelemedPush.incomingEvent.removeListener(onPush);
     unawaited(TelemedPush.stop());
     WidgetsBinding.instance.removeObserver(this);
@@ -2571,12 +3550,17 @@ class TelemedChatPage extends StatefulWidget {
     this.callVideo,
     this.onReturnToCall,
     this.enablePolling = true,
+    this.initialMessageId,
   });
   final TelemedRequest request;
   final TelemedDownload download;
   final bool english;
   final String conversationId, consultationId, peer;
   final String? animalName;
+
+  /// Set when the page was opened from a notification about one message: a question form or a
+  /// prescription is opened on top as soon as the conversation has loaded.
+  final String? initialMessageId;
   final String? doctorProfileId;
   final ValueChanged<String>? onBookDoctor;
   final ValueListenable<bool>? callActive;
@@ -2604,6 +3588,7 @@ class _TelemedChatPageState extends State<TelemedChatPage> {
   int? latestRxVersion;
   DateTime? closesAt;
   bool reviewChecked = false;
+  bool focusedInitialMessage = false;
   int peerRead = 0;
   DateTime? lastAccess;
   Map<String, List<TelemedJson>> reactions = {};
@@ -2779,6 +3764,27 @@ class _TelemedChatPageState extends State<TelemedChatPage> {
     if (mounted) await refreshDraftCounts();
   }
 
+  /// Opens the form or prescription the notification was about, once, after the conversation has
+  /// loaded. A plain message has nothing to open on top of the conversation it already shows.
+  void focusInitialMessage() {
+    final id = widget.initialMessageId;
+    if (id == null || id.isEmpty || focusedInitialMessage || !mounted) return;
+    final match = messages.where((m) => m['id']?.toString() == id);
+    if (match.isEmpty) return;
+    final message = match.first;
+    final type = message['type']?.toString();
+    focusedInitialMessage = true;
+    if (type != 'FORM' && type != 'RX') return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (type == 'FORM') {
+        unawaited(openForm(message));
+      } else {
+        openRxMessage(message);
+      }
+    });
+  }
+
   Future<void> load() async {
     if (fetching) return;
     fetching = true;
@@ -2807,6 +3813,7 @@ class _TelemedChatPageState extends State<TelemedChatPage> {
       if (incoming.isNotEmpty) {
         await widget.request('POST', '$path/read', {'upToSeq': last});
       }
+      focusInitialMessage();
       try {
         final r = await widget.request('GET', '$path/reactions');
         if (mounted)

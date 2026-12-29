@@ -13,3 +13,14 @@ ios/Pods/
 .env.*
 !*.env.example
 *.log
+
+# local snapshots and generated evidence
+.backup-*/
+*.bak
+*.bak[0-9]
+*.apk
+*.aab
+*.jks
+*.keystore
+android/key.properties
+test/failures/

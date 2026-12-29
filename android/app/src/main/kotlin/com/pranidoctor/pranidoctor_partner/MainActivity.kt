@@ -8,6 +8,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private val paymentCheckout by lazy { PaymentCheckout(this) }
     private var serviceLocation: ServiceLocationChannel? = null
     private var callPermissions: CallMediaPermissions? = null
 
@@ -20,6 +21,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         lockHandler.removeCallbacks(lockTimeout)
         removeCallCover()
+        paymentCheckout.close()
         callPermissions?.close()
         callPermissions = null
         serviceLocation?.close()
@@ -117,9 +119,22 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         registerServiceVideoPreview(this, flutterEngine)
+        registerSystemShare(this, flutterEngine)
         DocumentPreviewChannel(this, flutterEngine.dartExecutor.binaryMessenger)
         callPermissions = CallMediaPermissions(this, flutterEngine.dartExecutor.binaryMessenger)
         serviceLocation = ServiceLocationChannel(this, flutterEngine.dartExecutor.binaryMessenger)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pranidoctor/payment")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "checkout") {
+                    paymentCheckout.open(
+                        call.argument<String>("url").orEmpty(),
+                        call.argument<String>("apiOrigin").orEmpty(),
+                        call.argument<String>("title").orEmpty(),
+                        call.argument<List<String>>("allowedHosts").orEmpty(),
+                        result
+                    )
+                } else result.notImplemented()
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pranidoctor/ringtone")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

@@ -222,6 +222,12 @@ class _DoctorVerificationPageState extends State<DoctorVerificationPage> {
                                 icon: item['type'] == 'SELFIE'
                                     ? Icons.face_outlined
                                     : Icons.description_outlined,
+                                camera: const [
+                                  'NID_FRONT',
+                                  'NID_BACK',
+                                  'SELFIE',
+                                ].contains(item['type']),
+                                hint: item['hintBn']?.toString(),
                                 note: document?['reviewNote']?.toString(),
                                 onPreview: document?['fileId'] is String
                                     ? () => preview(document!)

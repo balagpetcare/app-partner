@@ -80,7 +80,9 @@ Duration incomingCallRemaining(RemoteMessage message, DateTime now) {
 }
 
 Future<void> _showChatAlert(RemoteMessage message) async {
-  final id = message.data['conversationId'];
+  // The tap has to land on the conversation itself, so the payload carries the consultation id —
+  // the only id every chat endpoint accepts.
+  final id = message.data['consultationId'];
   if (id is! String || id.isEmpty) return;
   await _notifications.initialize(_initialization);
   await _notifications.show(
@@ -95,7 +97,7 @@ Future<void> _showChatAlert(RemoteMessage message) async {
         priority: Priority.high,
       ),
     ),
-    payload: 'dm_$id',
+    payload: 'chat_$id',
   );
 }
 
@@ -181,7 +183,7 @@ Future<void> telemedBackgroundMessage(RemoteMessage message) async {
           priority: Priority.high,
         ),
       ),
-      payload: 'dm_$thread',
+      payload: 'chat_$thread',
     );
     return;
   }
@@ -233,10 +235,114 @@ Future<void> telemedBackgroundMessage(RemoteMessage message) async {
   );
 }
 
+/// Where a tapped notification should take the user.
+///
+/// Every push the app shows carries an id in its payload. Without this the tap only opened the app
+/// on whatever page it was last on, and the user had to find the conversation, appointment,
+/// prescription or notification again by hand.
+enum TelemedLinkTarget {
+  /// The dashboard: the app's own home screen, with any page above it closed.
+  home,
+  /// The telemedicine inbox (conversation list).
+  inbox,
+  /// One conversation. Needs [TelemedLink.consultationId].
+  chat,
+  /// The appointments page, optionally focused on one consultation.
+  appointments,
+  /// One shared prescription or question form inside a conversation.
+  chatItem,
+}
+
+/// A tapped notification, resolved to a page.
+class TelemedLink {
+  const TelemedLink(
+    this.target, {
+    this.consultationId,
+    this.messageId,
+    this.messageType,
+  });
+
+  final TelemedLinkTarget target;
+
+  /// Consultation the notification is about, when the payload carries one.
+  final String? consultationId;
+
+  /// Chat message the notification is about (a question form or a prescription).
+  final String? messageId;
+
+  /// `FORM` or `RX` when [messageId] points at one; null for a plain message.
+  final String? messageType;
+
+  /// `/api/telemed/chat/conversations/:id` identifies a conversation by its id, while every other
+  /// chat endpoint takes the consultation id. Only the consultation id is kept, so a link always
+  /// resolves through one endpoint.
+  static TelemedLink? fromPayload(String? payload) {
+    if (payload == null || payload.isEmpty) return null;
+    if (payload == 'app' || payload == 'home') {
+      return const TelemedLink(TelemedLinkTarget.home);
+    }
+    if (payload.startsWith('chat_')) {
+      final id = payload.substring(5);
+      return id.isEmpty
+          ? const TelemedLink(TelemedLinkTarget.inbox)
+          : TelemedLink(TelemedLinkTarget.chat, consultationId: id);
+    }
+    if (payload.startsWith('appointment_')) {
+      return const TelemedLink(TelemedLinkTarget.appointments);
+    }
+    // Older builds posted the conversation id here. A conversation id is not a consultation id, and
+    // resolving one from the other is a round trip the tap should not wait for; the inbox is where
+    // that conversation is listed.
+    if (payload.startsWith('dm_')) {
+      return const TelemedLink(TelemedLinkTarget.inbox);
+    }
+    return null;
+  }
+
+  static TelemedLink? fromData(Map<String, dynamic> data) {
+    String text(String key) => data[key]?.toString() ?? '';
+    switch (data['type']) {
+      case 'chat_message':
+        final consultation = text('consultationId');
+        if (consultation.isEmpty) return const TelemedLink(TelemedLinkTarget.inbox);
+        final messageId = text('messageId');
+        final messageType = text('messageType');
+        final item = messageType == 'FORM' || messageType == 'RX';
+        return TelemedLink(
+          item && messageId.isNotEmpty
+              ? TelemedLinkTarget.chatItem
+              : TelemedLinkTarget.chat,
+          consultationId: consultation,
+          messageId: messageId.isEmpty ? null : messageId,
+          messageType: messageType.isEmpty ? null : messageType,
+        );
+      case 'direct_request':
+        final thread = text('threadId');
+        return thread.isEmpty
+            ? const TelemedLink(TelemedLinkTarget.inbox)
+            : TelemedLink(TelemedLinkTarget.chat, consultationId: thread);
+      case 'appointment_alert':
+        final consultation = text('consultationId');
+        return TelemedLink(
+          TelemedLinkTarget.appointments,
+          consultationId: consultation.isEmpty ? null : consultation,
+        );
+      default:
+        return null;
+    }
+  }
+}
+
 class TelemedPush {
+  static final inboxRevision = ValueNotifier(0);
   static final openNotificationId = ValueNotifier<String?>(null);
-  static final openInbox = ValueNotifier(false);
-  static final openAppointments = ValueNotifier(false);
+
+  /// Set when a notification is tapped, cleared by whoever routes it. Survives being set while no
+  /// page is listening yet — a tap on a signed-out app is routed once the dashboard is built.
+  static final deepLink = ValueNotifier<TelemedLink?>(null);
+
+  static void open(TelemedLink link) => deepLink.value = link;
+
 
   /// Wakes the authenticated monitor when FCM delivers a call or alert.
   static final incomingEvent = ValueNotifier(0);
@@ -295,15 +401,18 @@ class TelemedPush {
       }
       FirebaseMessaging.onBackgroundMessage(telemedBackgroundMessage);
       void selected(NotificationResponse response) {
-        if (response.payload?.startsWith('inbox_') == true) {
-          openNotificationId.value = response.payload!.substring(6);
+        final payload = response.payload;
+        if (payload == null || payload.isEmpty) return;
+        if (payload.startsWith('inbox_')) {
+          openNotificationId.value = payload.substring(6);
+          return;
         }
-        if (response.payload?.startsWith('call_') == true) {
+        if (payload.startsWith('call_')) {
           _wakeCall();
+          return;
         }
-        if (response.payload?.startsWith('dm_') == true) openInbox.value = true;
-        if (response.payload?.startsWith('appointment_') == true)
-          openAppointments.value = true;
+        final link = TelemedLink.fromPayload(payload);
+        if (link != null) open(link);
       }
 
       await _notifications.initialize(
@@ -314,6 +423,8 @@ class TelemedPush {
       if (launch?.notificationResponse != null)
         selected(launch!.notificationResponse!);
       void opened(RemoteMessage message) {
+        final link = TelemedLink.fromData(message.data);
+        if (link != null) open(link);
         if (message.data['type'] == 'inbox_notification') {
           final id = message.data['notificationId'];
           if (id is String && id.isNotEmpty) openNotificationId.value = id;
@@ -321,18 +432,13 @@ class TelemedPush {
         if (message.data['type'] == 'incoming_call') {
           _wakeCall();
         }
-        if (message.data['type'] == 'appointment_alert')
-          openAppointments.value = true;
-        if (message.data['type'] == 'chat_message' ||
-            message.data['type'] == 'direct_request') {
-          openInbox.value = true;
-        }
       }
 
       FirebaseMessaging.onMessageOpenedApp.listen(opened);
       FirebaseMessaging.onMessage.listen((message) {
         final type = message.data['type'];
         if (type == 'inbox_notification') {
+          inboxRevision.value++;
           final id = message.data['notificationId'];
           if (id is String && id.isNotEmpty) {
             unawaited(_showInboxAlert(id).catchError((Object _) {}));

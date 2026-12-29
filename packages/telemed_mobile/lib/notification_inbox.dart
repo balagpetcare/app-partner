@@ -64,6 +64,9 @@ class PraniNotification {
           'সেবার যাচাই সিদ্ধান্ত': 'Service review decision',
           'জরুরি পরামর্শের অনুরোধ': 'Urgent consultation request',
           'পরামর্শের সময় হয়েছে': 'Consultation time',
+          'টাকা ওয়ালেটে ফেরত এসেছে': 'Refund credited to wallet',
+          'ওয়ালেটে টাকা যোগ হয়েছে': 'Wallet recharged',
+          'ডাক্তার অনুরোধ গ্রহণ করেছেন': 'Doctor accepted the request',
         }[title] ??
         title;
   }
@@ -80,6 +83,9 @@ class PraniNotification {
               'Your service review status has changed.',
           'একটি নতুন জরুরি অনুরোধ এসেছে। টেলিমেডিসিন খুলুন।':
               'A new urgent request has arrived. Open telemedicine.',
+          'পরামর্শের টাকা আপনার ওয়ালেটে যোগ হয়েছে।': 'Your consultation fee was credited to your wallet.',
+          'আপনার রিচার্জ সফল হয়েছে।': 'Your recharge was successful.',
+          'আপনার পরামর্শের অনুরোধের অবস্থা দেখতে অ্যাপ খুলুন।': 'Open the app to view your consultation.',
           'নির্ধারিত পরামর্শে যোগ দিতে অ্যাপ খুলুন।':
               'Open the app to join your scheduled consultation.',
         }[body] ??
@@ -296,9 +302,11 @@ class PraniNotificationDetail extends StatelessWidget {
     super.key,
     required this.item,
     required this.english,
+    this.onAction,
   });
   final PraniNotification item;
   final bool english;
+  final ValueChanged<PraniNotification>? onAction;
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -306,7 +314,7 @@ class PraniNotificationDetail extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         title: Text(
-          english ? 'Notification details' : 'নোটিফিকেশনের বিস্তারিত',
+          english ? 'Notification' : 'নোটিফিকেশন',
         ),
       ),
       body: SafeArea(
@@ -353,12 +361,27 @@ class PraniNotificationDetail extends StatelessWidget {
                         item.displayBody(english),
                         style: theme.textTheme.bodyLarge?.copyWith(height: 1.5),
                       ),
+                      if (onAction != null && ['wallet_refund', 'wallet_topup', 'consultation_accepted'].contains(item.metadata['kind'])) ...[
+                        const SizedBox(height: 20),
+                        FilledButton.icon(
+                          onPressed: () {
+                            Navigator.of(context).pop();
+                            onAction!(item);
+                          },
+                          icon: Icon(item.metadata['kind'] == 'consultation_accepted' ? Icons.event_outlined : Icons.account_balance_wallet_outlined),
+                          label: Text(item.metadata['kind'] == 'consultation_accepted'
+                            ? (english ? 'Open consultation' : 'পরামর্শ খুলুন')
+                            : (english ? 'Open wallet' : 'ওয়ালেট খুলুন')),
+                        ),
+                      ],
                       if (item.metadata['kind'] == 'telemed_appointment') ...[
                         const SizedBox(height: 20),
                         FilledButton.icon(
                           onPressed: () {
                             Navigator.of(context).pop();
-                            TelemedPush.openAppointments.value = true;
+                            TelemedPush.open(
+                              const TelemedLink(TelemedLinkTarget.appointments),
+                            );
                           },
                           icon: const Icon(Icons.event_outlined),
                           label: Text(
@@ -387,6 +410,7 @@ Future<void> openPraniNotification({
   required bool english,
   required Future<Map<String, dynamic>> Function(String id) fetch,
   required Future<void> Function(String id) markRead,
+  ValueChanged<PraniNotification>? onAction,
 }) async {
   try {
     final result = await fetch(id);
@@ -396,7 +420,7 @@ Future<void> openPraniNotification({
     if (!context.mounted) return;
     final page = Navigator.of(context).push<void>(
       MaterialPageRoute(
-        builder: (_) => PraniNotificationDetail(item: item, english: english),
+        builder: (_) => PraniNotificationDetail(item: item, english: english, onAction: onAction),
       ),
     );
     if (!item.read) await markRead(id);

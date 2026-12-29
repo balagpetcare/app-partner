@@ -4,9 +4,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:telemed_mobile/telemed_mobile.dart';
 
 import 'features/auth/partner_onboarding.dart';
+import 'features/auth/partner_onboarding_gate.dart';
 import 'core/network/partner_api.dart';
 import 'core/presence/presence_service.dart';
 import 'core/theme/partner_review_colors.dart';
+import 'features/community/community_widgets.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -27,7 +29,14 @@ class PraniDoctorPartnerApp extends StatelessWidget {
     return ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
-      extensions: [PartnerReviewColors.forBrightness(brightness)],
+      extensions: [
+        PartnerReviewColors.forBrightness(brightness),
+        // COMMUNITY BEGIN
+        brightness == Brightness.dark
+            ? CommunityColors.dark
+            : CommunityColors.light,
+        // COMMUNITY END
+      ],
       fontFamily: 'NotoSansBengali',
       inputDecorationTheme: const InputDecorationTheme(
         border: OutlineInputBorder(),
@@ -44,6 +53,8 @@ class PraniDoctorPartnerApp extends StatelessWidget {
     title: 'Prani Doctor Partner',
     theme: theme(Brightness.light),
     darkTheme: theme(Brightness.dark),
-    home: const PartnerOnboarding(),
+    home: PartnerOnboardingGate(
+      childBuilder: (api) => PartnerOnboarding(api: api),
+    ),
   );
 }

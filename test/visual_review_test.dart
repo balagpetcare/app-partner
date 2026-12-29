@@ -112,7 +112,10 @@ void main() {
       });
     }
 
-    await tester.tap(find.text('নতুন অ্যাকাউন্ট তৈরি করুন'));
+    final createLink = find.text('নতুন অ্যাকাউন্ট খুলুন');
+    await tester.ensureVisible(createLink);
+    await tester.pumpAndSettle();
+    await tester.tap(createLink);
     await tester.pumpAndSettle();
     await capture('register_393');
     final fields = find.byType(TextFormField);
@@ -120,13 +123,22 @@ void main() {
     await tester.enterText(fields.at(1), '01700000000');
     await tester.enterText(fields.at(2), 'test@example.com');
     await tester.enterText(fields.at(3), 'Password123');
-    await tester.ensureVisible(find.text('অ্যাকাউন্ট তৈরি করুন'));
-    await tester.tap(find.text('অ্যাকাউন্ট তৈরি করুন'));
+    final createAccount = find.widgetWithText(FilledButton, 'অ্যাকাউন্ট খুলুন');
+    await tester.ensureVisible(createAccount);
+    await tester.tap(createAccount);
     await tester.pumpAndSettle();
     await tester.tap(find.text('পেশাগত আবেদন'));
     await tester.pumpAndSettle();
     await capture('roles_393');
-    await tester.tap(find.text('প্রাণী স্বাস্থ্যকর্মী'));
+    final healthWorker = find.text('প্রাণী স্বাস্থ্যকর্মী').first;
+    await tester.ensureVisible(healthWorker);
+    await tester.pumpAndSettle();
+    await tester.tap(healthWorker);
+    await tester.pumpAndSettle();
+    final applyAsRole = find.text('প্রাণী স্বাস্থ্যকর্মী হিসেবে আবেদন');
+    await tester.ensureVisible(applyAsRole);
+    await tester.pumpAndSettle();
+    await tester.tap(applyAsRole);
     await tester.pumpAndSettle();
     await capture('health_worker_form_393');
     await tester.enterText(

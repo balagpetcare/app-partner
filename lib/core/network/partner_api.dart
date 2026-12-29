@@ -11,6 +11,16 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 typedef Json = Map<String, dynamic>;
 
+/// Test seam: replaces the HTTP layer of [PartnerApi]. Receives the same
+/// (method, path, body) the real client would send and must return the
+/// unwrapped `{ data: ... }` payload for success, or throw [ApiFailure] to
+/// simulate a failed request. Never used in production.
+typedef PartnerTransport = Future<dynamic> Function(
+  String method,
+  String path,
+  Map<String, dynamic>? body,
+);
+
 class PartnerRuntimeConfig {
   static String _devUrl = '';
   static const _channel = MethodChannel('pranidoctor/partner_dev');
@@ -50,23 +60,89 @@ class PartnerRuntimeConfig {
   }
 }
 
+/// Sign-in needs a second step: the code sent to the partner's phone. [data] holds the challenge.
+class OtpRequired implements Exception {
+  const OtpRequired(this.data);
+  final Json data;
+}
+
 class ApiFailure implements Exception {
-  const ApiFailure(this.message, {this.status = 0, this.code});
+  const ApiFailure(this.message, {this.status = 0, this.code, this.details});
   final String message;
   final int status;
   final String? code;
+  final Map<String, dynamic>? details;
 }
 
 class PartnerApi {
-  PartnerApi({String? baseUrl, FlutterSecureStorage? storage})
-    : baseUrl = baseUrl ?? PartnerRuntimeConfig.apiUrl,
-      _storage = storage ?? const FlutterSecureStorage();
+  PartnerApi({
+    String? baseUrl,
+    FlutterSecureStorage? storage,
+    PartnerTransport? transport,
+  }) : baseUrl = baseUrl ?? PartnerRuntimeConfig.apiUrl,
+       _storage = storage ?? const FlutterSecureStorage(),
+       // ignore: prefer_initializing_formals
+       _transport = transport;
 
   final String baseUrl;
   final FlutterSecureStorage _storage;
+  final PartnerTransport? _transport;
   String? _access;
   String? _refresh;
   Future<bool>? _refreshing;
+
+  /// True while a partner session is held. Changes when a session is saved,
+  /// restored or cleared (a token refresh does not change it), so a screen can
+  /// react to a sign-in that happens after it was built.
+  final ValueNotifier<bool> signedIn = ValueNotifier<bool>(false);
+
+  static const _onboardingLaterKey = 'partner_onboarding_later';
+
+  bool _testSession = true;
+
+  /// Test-only: sets whether a test transport counts as signed in, and
+  /// notifies listeners like a real sign-in or sign-out would.
+  @visibleForTesting
+  set testSession(bool value) {
+    _testSession = value;
+    signedIn.value = value;
+  }
+
+  /// Reads a small local value (never used with a test transport).
+  Future<String?> readLocal(String key) async {
+    if (_transport != null) return null;
+    try {
+      return await _storage.read(key: key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Writes a small local value; failures are ignored (best effort).
+  Future<void> writeLocal(String key, String value) async {
+    if (_transport != null) return;
+    try {
+      await _storage.write(key: key, value: value);
+    } catch (_) {}
+  }
+
+  /// How long a skipped onboarding step stays hidden.
+  static const onboardingLaterDuration = Duration(days: 7);
+
+  /// True when the person skipped the optional onboarding step recently.
+  /// Cleared with the session, so a different account is asked again.
+  Future<bool> onboardingSnoozed({DateTime? now}) async {
+    final stored = int.tryParse(await readLocal(_onboardingLaterKey) ?? '');
+    if (stored == null) return false;
+    final elapsed =
+        (now ?? DateTime.now()).millisecondsSinceEpoch - stored;
+    return elapsed >= 0 && elapsed < onboardingLaterDuration.inMilliseconds;
+  }
+
+  Future<void> snoozeOnboarding({DateTime? now}) => writeLocal(
+    _onboardingLaterKey,
+    '${(now ?? DateTime.now()).millisecondsSinceEpoch}',
+  );
 
   bool get configured {
     final uri = Uri.tryParse(baseUrl);
@@ -81,8 +157,14 @@ class PartnerApi {
   }
 
   Future<bool> restore() async {
+    if (_transport != null) {
+      // A test transport has no stored session; tests choose the state.
+      signedIn.value = _testSession;
+      return _testSession;
+    }
     _access = await _storage.read(key: 'partner_access');
     _refresh = await _storage.read(key: 'partner_refresh');
+    signedIn.value = _access != null;
     return _access != null;
   }
 
@@ -99,6 +181,7 @@ class PartnerApi {
     } else {
       await _storage.write(key: 'partner_refresh', value: _refresh);
     }
+    signedIn.value = true;
   }
 
   Future<void> clearSession() async {
@@ -106,6 +189,8 @@ class PartnerApi {
     _refresh = null;
     await _storage.delete(key: 'partner_access');
     await _storage.delete(key: 'partner_refresh');
+    await _storage.delete(key: _onboardingLaterKey);
+    signedIn.value = false;
   }
 
   Future<bool> _rotate() async {
@@ -124,6 +209,13 @@ class PartnerApi {
       return false;
     }
   }
+
+  Future<Json> partnerOnboarding(String method, String path, {Json? body}) =>
+      request(method, '/api/mobile/partner/onboarding$path', body: body);
+
+  /// Partner password reset: step 'forgot' sends a code, 'reset' verifies it.
+  Future<Json> passwordReset(String step, Json body) =>
+      request('POST', '/api/mobile/auth/password/$step', body: body);
 
   Future<Json> request(
     String method,
@@ -230,15 +322,38 @@ class PartnerApi {
     }
   }
 
-  Future<Json> auth(String path, Json body) async {
-    final data = await _send(
-      'POST',
-      '/api/mobile/partner/$path',
-      body: body,
-      authenticated: false,
-    );
+  /// A random id for this install, kept on the phone. The server uses it to tell a phone it knows from a new one.
+  Future<String> deviceKey() async {
+    final saved = await readLocal('partner_device_key');
+    if (saved != null && saved.length >= 16) return saved;
+    final rnd = Random.secure();
+    final key = List.generate(32, (_) => rnd.nextInt(16).toRadixString(16)).join();
+    await writeLocal('partner_device_key', key);
+    return key;
+  }
+
+  /// First step of sign-in or sign-up. Answers the server's data as it is: either a session, or
+  /// `{otpRequired: true, challengeId, ...}` when this phone must first prove it is the partner's.
+  Future<Json> authStart(String path, Json body) async {
+    final withDevice = {...body, 'deviceKey': await deviceKey(), 'platform': Platform.operatingSystem};
+    return _send('POST', '/api/mobile/partner/$path', body: withDevice, authenticated: false);
+  }
+
+  /// Second step of sign-in on a new phone.
+  Future<Json> authVerify(String challengeId, String code) =>
+      _send('POST', '/api/mobile/partner/login/verify', body: {'challengeId': challengeId, 'code': code}, authenticated: false);
+
+  /// Keeps the session from a finished sign-in and answers the partner summary.
+  Future<Json> finishAuth(Json data) async {
     await saveSession(data);
     return data['partner'] is Map ? Json.from(data['partner'] as Map) : {};
+  }
+
+  /// Signs in or up. Throws [OtpRequired] when this phone must first enter the code the server sent.
+  Future<Json> auth(String path, Json body) async {
+    final data = await authStart(path, body);
+    if (data['otpRequired'] == true) throw OtpRequired(data);
+    return finishAuth(data);
   }
 
   Future<Json> _send(
@@ -250,6 +365,15 @@ class PartnerApi {
     String? type,
     bool authenticated = true,
   }) async {
+    final transport = _transport;
+    if (transport != null) {
+      if (file != null) {
+        throw const ApiFailure('File uploads are not supported with a test transport');
+      }
+      final result = await transport(method, path, body);
+      if (result is! Map) throw const ApiFailure('Invalid server response');
+      return Json.from(result);
+    }
     if (!configured) throw const ApiFailure('API configuration required');
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20);
@@ -357,10 +481,18 @@ class PartnerApi {
               ? decoded['success'] != true
               : decoded['ok'] != true)) {
         final error = decoded['error'];
+        if (error is Map) {
+          throw ApiFailure(
+            (error['message'] as String? ?? 'Request failed'),
+            status: response.statusCode,
+            code: error['code'] as String?,
+            details: error['details'] is Map
+                ? Map<String, dynamic>.from(error['details'] as Map)
+                : null,
+          );
+        }
         throw ApiFailure(
-          error is Map
-              ? (error['message'] as String? ?? 'Request failed')
-              : 'Request failed',
+          'Request failed',
           status: response.statusCode,
         );
       }
