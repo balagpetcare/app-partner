@@ -29,16 +29,30 @@ Map<String, dynamic> _unwrap(dynamic raw) {
 /// flow, and only when the compile-time flag is on. Anything that fails falls
 /// straight through to the existing flow (fail open); the step is never
 /// required and no second readiness checklist is added.
+///
+/// The gate restores the stored partner session itself, so it works on a cold
+/// start. When nobody is signed in yet it waits: a sign-in that happens later
+/// (login or registration inside the existing flow) is noticed through
+/// [PartnerApi.signedIn] and the step is then shown on top of the flow. A
+/// skipped step stays hidden for [PartnerApi.onboardingLaterDuration].
 class PartnerOnboardingGate extends StatefulWidget {
   const PartnerOnboardingGate({
     super.key,
     this.api,
-    required this.child,
+    this.child,
+    this.childBuilder,
     this.forceEnabled = false,
-  });
+  }) : assert(
+         child != null || childBuilder != null,
+         'Provide child or childBuilder',
+       );
 
   final PartnerApi? api;
-  final Widget child;
+  final Widget? child;
+
+  /// Builds the existing flow with the gate's own [PartnerApi], so the flow and
+  /// the gate share one signed-in session.
+  final Widget Function(PartnerApi api)? childBuilder;
 
   /// Test-only bypass for the compile-time flag so widget tests can exercise
   /// the step UI without a `--dart-define`. Production code never sets this.
@@ -51,14 +65,17 @@ class PartnerOnboardingGate extends StatefulWidget {
 class _PartnerOnboardingGateState extends State<PartnerOnboardingGate> {
   late final api = widget.api ?? PartnerApi();
 
-  /// null = still deciding; 'flow' = show child; 'step' = show the step.
+  /// null = still deciding; 'flow' = show the existing flow; 'step' = show the step.
   String? phase;
-  bool loading = true;
-  bool failed = false;
-  bool saving = false;
-  String? error;
   List<Map<String, dynamic>> steps = const [];
-  String? answer;
+  bool _listening = false;
+  bool _checking = false;
+
+  /// True once a signed-in session has been checked, so a later token refresh
+  /// or repeated notification never asks again.
+  bool _decided = false;
+  bool _routeOpen = false;
+  bool _routeHandled = false;
 
   @override
   void initState() {
@@ -66,19 +83,57 @@ class _PartnerOnboardingGateState extends State<PartnerOnboardingGate> {
     final enabled = widget.forceEnabled || PartnerDynamicOnboardingFlags.enabled;
     if (!enabled) {
       phase = 'flow';
-    } else {
-      _check();
+      return;
     }
+    _listening = true;
+    api.signedIn.addListener(_onSessionChanged);
+    unawaited(_check(initial: true));
   }
 
-  Future<void> _check() async {
+  @override
+  void dispose() {
+    if (_listening) api.signedIn.removeListener(_onSessionChanged);
+    super.dispose();
+  }
+
+  void _onSessionChanged() {
+    if (!api.signedIn.value) {
+      _decided = false;
+      return;
+    }
+    if (_decided || _checking) return;
+    unawaited(_check(initial: false));
+  }
+
+  void _toFlow(bool initial) {
+    if (initial && mounted && phase != 'flow') setState(() => phase = 'flow');
+  }
+
+  /// [initial] is the cold-start check (the step replaces the loading screen);
+  /// otherwise the person signed in later and the step opens over the flow.
+  Future<void> _check({required bool initial}) async {
+    if (_checking) return;
+    _checking = true;
     try {
+      final hasSession = await api.restore();
+      if (!mounted) return;
+      if (!hasSession) {
+        _toFlow(initial); // nobody signed in yet; a later sign-in re-checks
+        return;
+      }
+      if (await api.onboardingSnoozed()) {
+        _decided = true;
+        _toFlow(initial);
+        return;
+      }
       final data = _unwrap(
         await api.partnerOnboarding('GET', '/$_partnerWorkflowKey'),
       );
+      if (!mounted) return;
+      _decided = true;
       final progress = data['progress'];
       if (progress is Map && progress['status'] == 'COMPLETED') {
-        setState(() { phase = 'flow'; loading = false; });
+        _toFlow(initial);
         return;
       }
       final definition = data['definition'];
@@ -86,24 +141,112 @@ class _PartnerOnboardingGateState extends State<PartnerOnboardingGate> {
           (definition is Map ? definition['steps'] as List? : null) ?? const [];
       final parsed =
           defs.whereType<Map>().map(Map<String, dynamic>.from).toList();
-      setState(() {
-        steps = parsed;
-        loading = false;
-        phase = parsed.isEmpty ? 'flow' : 'step';
-      });
+      if (parsed.isEmpty) {
+        _toFlow(initial);
+        return;
+      }
+      steps = parsed;
+      if (initial) {
+        setState(() => phase = 'step');
+      } else {
+        _openStepRoute();
+      }
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        loading = false;
-        failed = true;
-        phase = 'flow'; // fail open: never block the existing flow
-      });
+      _toFlow(initial); // fail open: never block the existing flow
+    } finally {
+      _checking = false;
     }
   }
 
-  void _skip() {
-    setState(() => phase = 'flow');
+  void _finishStartup({required bool skipped}) {
+    if (skipped) unawaited(api.snoozeOnboarding());
+    if (mounted) setState(() => phase = 'flow');
   }
+
+  void _openStepRoute() {
+    if (!mounted || _routeOpen) return;
+    _routeOpen = true;
+    _routeHandled = false;
+    Navigator.of(context)
+        .push<void>(
+          MaterialPageRoute<void>(
+            fullscreenDialog: true,
+            builder: (routeContext) => _PartnerStepView(
+              api: api,
+              steps: steps,
+              onFinished: ({required bool skipped}) {
+                _routeHandled = true;
+                if (skipped) unawaited(api.snoozeOnboarding());
+                Navigator.of(routeContext).pop();
+              },
+            ),
+          ),
+        )
+        .whenComplete(() {
+          _routeOpen = false;
+          // Closed with the system back button: treat it as "skip".
+          if (!_routeHandled) unawaited(api.snoozeOnboarding());
+        });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (phase == 'flow') return widget.child ?? widget.childBuilder!(api);
+    if (phase == 'step') {
+      return _PartnerStepView(
+        api: api,
+        steps: steps,
+        onFinished: _finishStartup,
+      );
+    }
+    return _buildLoading(context);
+  }
+
+  Widget _buildLoading(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: const [
+              CircularProgressIndicator(),
+              SizedBox(height: 16),
+              Text('Partner setup'),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+typedef _StepFinished = void Function({required bool skipped});
+
+/// The single optional step: answer it, or skip it.
+class _PartnerStepView extends StatefulWidget {
+  const _PartnerStepView({
+    required this.api,
+    required this.steps,
+    required this.onFinished,
+  });
+
+  final PartnerApi api;
+  final List<Map<String, dynamic>> steps;
+  final _StepFinished onFinished;
+
+  @override
+  State<_PartnerStepView> createState() => _PartnerStepViewState();
+}
+
+class _PartnerStepViewState extends State<_PartnerStepView> {
+  bool saving = false;
+  String? error;
+  String? answer;
+
+  List<Map<String, dynamic>> get steps => widget.steps;
+  PartnerApi get api => widget.api;
+
+  void _skip() => widget.onFinished(skipped: true);
 
   Future<void> _saveAndContinue() async {
     if (answer == null) {
@@ -129,37 +272,12 @@ class _PartnerOnboardingGateState extends State<PartnerOnboardingGate> {
       // Same policy: proceed regardless.
     }
     if (!mounted) return;
-    setState(() {
-      saving = false;
-      phase = 'flow';
-    });
+    setState(() => saving = false);
+    widget.onFinished(skipped: false);
   }
 
   @override
   Widget build(BuildContext context) {
-    if (phase == 'flow') return widget.child;
-    if (phase == 'step') return _buildStep(context);
-    return _buildLoading(context);
-  }
-
-  Widget _buildLoading(BuildContext context) {
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: const [
-              CircularProgressIndicator(),
-              SizedBox(height: 16),
-              Text('Partner setup'),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildStep(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final step = steps.isEmpty ? null : steps.first;

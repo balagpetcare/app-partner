@@ -8,7 +8,9 @@ const _categoryPhotoKeys = {
   'reptile',
   'other_pet',
   'cow',
+  'buffalo',
   'goat',
+  'sheep',
   'chicken',
   'duck',
 };
@@ -29,3 +31,24 @@ String animalArtworkPath(String key) {
   }
   return 'assets/images/animals/$key.png';
 }
+
+/// The artwork key for a registry species code.
+///
+/// Appointment rows carry the registry code (COW, BUFFALO ...) while the artwork is filed under a
+/// shorter key, so the two are bridged here rather than at every call site.
+String speciesArtworkKey(String? speciesCode) => switch (speciesCode
+    ?.trim()
+    .toUpperCase()) {
+  'COW' || 'CATTLE' => 'cow',
+  'BUFFALO' => 'buffalo',
+  'GOAT' => 'goat',
+  'SHEEP' => 'sheep',
+  'CHICKEN' || 'HEN' => 'chicken',
+  'DUCK' => 'duck',
+  'DOG' => 'dog',
+  'CAT' => 'cat',
+  'RABBIT' => 'rabbit',
+  'PET_BIRD' || 'BIRD' => 'bird',
+  'REPTILE' => 'reptile',
+  _ => 'other_pet',
+};

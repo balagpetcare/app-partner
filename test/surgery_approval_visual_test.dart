@@ -51,8 +51,15 @@ class _Api extends PartnerApi {
             'id': 'c1',
             'titleBn': 'গরুর অপারেশন',
             'category': 'SURGERY',
+            'mode': 'HOME_VISIT',
             'species': ['cattle_goat'],
+            'speciesOptions': [
+              {'code': 'cow', 'labelBn': 'গরু', 'labelEn': 'Cow'},
+            ],
           },
+        ],
+        'gigSpecies': [
+          {'code': 'cow', 'labelBn': 'গরু', 'labelEn': 'Cow'},
         ],
         'offerings': [],
         'allowedSpecies': ['cattle_goat'],
@@ -168,15 +175,11 @@ void main() {
                 api: _Api(),
                 english: english,
                 role: 'DOCTOR',
-                section: 'catalog',
+                section: 'home_services',
                 openDocuments: () {},
               ),
             ),
           );
-          await tester.pumpAndSettle();
-          final group = find.text(english ? 'Cattle and goats' : 'গরু ও ছাগল');
-          await tester.ensureVisible(group);
-          await tester.tap(group);
           await tester.pumpAndSettle();
           final service = find.text('গরুর অপারেশন');
           await tester.scrollUntilVisible(

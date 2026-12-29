@@ -77,6 +77,77 @@ void main() {
       }
     }
   }
+
+  testWidgets('species and booking modes return with catalog identity', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    Map<String, dynamic>? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async {
+                result = await Navigator.of(context).push<Map<String, dynamic>>(
+                  MaterialPageRoute(
+                    builder: (_) => ServiceConfiguration(
+                      catalog: catalog,
+                      baseUrl: 'https://example.com',
+                      english: true,
+                      species: const {
+                        'code': 'MACAW',
+                        'labelBn': 'ম্যাকাও',
+                        'labelEn': 'Macaw',
+                      },
+                      instantPermission: true,
+                    ),
+                  ),
+                );
+              },
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save service'));
+    await tester.tap(find.text('Save service'));
+    await tester.pumpAndSettle();
+    expect(result, containsPair('catalogId', 'catalog1'));
+    expect(result, containsPair('species', 'MACAW'));
+    expect(result, containsPair('bookingModes', ['SCHEDULED']));
+  });
+
+  testWidgets('instant call is disabled without permission and enabled with permission', (
+    tester,
+  ) async {
+    Future<void> open(bool permission) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ServiceConfiguration(
+            catalog: catalog,
+            baseUrl: 'https://example.com',
+            english: true,
+            instantPermission: permission,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+    await open(false);
+    final disabled = tester.widget<CheckboxListTile>(find.byType(CheckboxListTile).last);
+    expect(disabled.onChanged, isNull);
+    await open(true);
+    final enabled = tester.widget<CheckboxListTile>(find.byType(CheckboxListTile).last);
+    expect(enabled.onChanged, isNotNull);
+  });
+
   testWidgets('customization returns changed fields and catalog identity', (
     tester,
   ) async {

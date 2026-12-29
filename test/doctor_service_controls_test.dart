@@ -87,6 +87,51 @@ class _Api extends PartnerApi {
   }
 }
 
+class _GigApi extends _Api {
+  @override
+  Future<Json> request(
+    String method,
+    String path, {
+    Json? body,
+    PlatformFile? file,
+    String? role,
+    String? type,
+  }) async {
+    if (path.endsWith('/services')) {
+      return {
+        'offerings': [
+          {
+            'id': 'macaw-gig',
+            'title': 'Macaw consultation',
+            'mode': 'ONLINE_CONSULTATION',
+            'species': ['MACAW'],
+            'priceBdt': 2500,
+            'approval': 'APPROVED',
+            'isActive': true,
+            'bookingModes': ['SCHEDULED'],
+          },
+          {
+            'id': 'budgie-gig',
+            'title': 'Budgerigar consultation',
+            'mode': 'ONLINE_CONSULTATION',
+            'species': ['BUDGERIGAR'],
+            'priceBdt': 500,
+            'approval': 'APPROVED',
+            'isActive': true,
+            'bookingModes': ['SCHEDULED'],
+          },
+        ],
+        'gigSpecies': [
+          {'code': 'MACAW', 'labelBn': 'ম্যাকাও', 'labelEn': 'Macaw'},
+          {'code': 'BUDGERIGAR', 'labelBn': 'বাজরিগার', 'labelEn': 'Budgerigar'},
+        ],
+        'instantPermission': false,
+      };
+    }
+    return super.request(method, path, body: body, file: file, role: role, type: type);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
@@ -96,6 +141,27 @@ void main() {
     await (FontLoader(
       'MaterialIcons',
     )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
+  });
+
+  testWidgets('online consultation shows one approved species card per gig fee', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PartnerWorkspace(
+          api: _GigApi(),
+          english: true,
+          role: 'DOCTOR',
+          section: 'online_consultation',
+          openDocuments: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Macaw'), findsOneWidget);
+    expect(find.text('Budgerigar'), findsOneWidget);
+    expect(find.text('৳2500'), findsOneWidget);
+    expect(find.text('৳500'), findsOneWidget);
   });
 
   testWidgets('withdraw a service; pending services cannot be enabled', (

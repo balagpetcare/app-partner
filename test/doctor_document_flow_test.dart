@@ -82,12 +82,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Approved'), findsOneWidget);
     expect(find.text('Not submitted'), findsOneWidget);
-    await tester.tap(find.byTooltip('Preview document'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'View').first);
     await tester.pumpAndSettle();
     expect(find.byType(PartnerDocumentPreview), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Open next step'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Capture').first);
     await tester.pumpAndSettle();
     expect(selected, 'NID_BACK');
   });

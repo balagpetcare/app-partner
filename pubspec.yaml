@@ -41,6 +41,8 @@ dependencies:
   image_picker: ^1.2.4
   google_mlkit_face_detection: ^1.0.3
   livekit_client: ^2.15.0
+  # Community: plays feed videos and the doctor's own lessons (HLS). Same version as app-user.
+  video_player: ^2.13.0
 
 dev_dependencies:
   flutter_test:

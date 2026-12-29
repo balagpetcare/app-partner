@@ -8,11 +8,21 @@ import '../../core/network/partner_api.dart';
 import '../../core/location/doctor_location_sync.dart';
 import '../../core/presence/presence_service.dart';
 import '../auth/partner_video_call.dart';
+import '../payouts/payouts_page.dart';
+import '../packages/partner_package_page.dart';
+import '../packages/partner_traffic_page.dart';
+import '../semen_company/semen_company_page.dart';
+import '../auth/animal_artwork.dart';
 import '../auth/doctor_verification_page.dart';
 import 'partner_telemedicine.dart';
+import '../free_zone/partner_free_zone.dart';
 import 'partner_bookings.dart';
 import 'doctor_schedule.dart';
 import 'partner_readiness_page.dart';
+import '../technician/shell/technician_shell.dart';
+import '../technician/theme/technician_theme.dart';
+import '../community/community_api.dart';
+import '../community/screens/community_screen.dart';
 
 class PartnerDashboard extends StatefulWidget {
   const PartnerDashboard({
@@ -71,7 +81,8 @@ class _PartnerDashboardState extends State<PartnerDashboard>
   }
 
   int index = 0;
-  Json metrics = {}, availability = {};
+  Json metrics = {}, availability = {}, services = {};
+
   bool loading = true, changing = false;
   String? error;
   Timer? timer;
@@ -171,9 +182,13 @@ class _PartnerDashboardState extends State<PartnerDashboard>
     }
     try {
       final current = await get('/availability');
+      final serviceSetup = widget.summary['primaryRole'] == 'DOCTOR'
+          ? await get('/services')
+          : <String, dynamic>{};
       if (mounted) {
         setState(() {
           availability = current;
+          services = serviceSetup;
         });
       }
       if (current['online'] == true) {
@@ -196,6 +211,14 @@ class _PartnerDashboardState extends State<PartnerDashboard>
     } finally {
       if (mounted) setState(() => loading = false);
     }
+  }
+
+  bool get _hasNoActiveOnlineService {
+    final offerings = (services['offerings'] as List? ?? []).whereType<Map>();
+    return !offerings.any((o) =>
+        o['isActive'] == true && o['adminHidden'] != true &&
+        o['approval'] == 'APPROVED' &&
+        (o['mode'] == 'ONLINE_CONSULTATION' || o['mode'] == 'EMERGENCY_CALL' || o['mode'] == 'EMERGENCY'));
   }
 
   Future<void> online(bool value) async {
@@ -247,11 +270,17 @@ class _PartnerDashboardState extends State<PartnerDashboard>
       if (!mounted) return;
       final code = await Navigator.of(context).push<String>(
         MaterialPageRoute(
-          builder: (pageContext) => PartnerReadinessPage(
-            english: widget.english,
-            missing: missingSteps,
-            open: (value) => Navigator.of(pageContext).pop(value),
-          ),
+          builder: (pageContext) {
+            final page = PartnerReadinessPage(
+              english: widget.english,
+              missing: missingSteps,
+              open: (value) => Navigator.of(pageContext).pop(value),
+            );
+            // A breeding technician sees the same checklist on the workspace background, over its dark header.
+            return widget.summary['primaryRole'] == 'AI_TECHNICIAN'
+                ? TechnicianTheme(english: widget.english, child: page)
+                : page;
+          },
         ),
       );
       if (!mounted) return;
@@ -407,6 +436,19 @@ class _PartnerDashboardState extends State<PartnerDashboard>
                 onTap: widget.openAccount,
               ),
             ),
+          if (hasProfile && widget.summary['primaryRole'] == 'DOCTOR' && _hasNoActiveOnlineService)
+            Card(
+              color: scheme.errorContainer,
+              child: ListTile(
+                leading: Icon(Icons.warning_amber_outlined, color: scheme.onErrorContainer),
+                title: Text(
+                  t('কোনো প্রাণীর সেবা চালু নেই, বুকিং আসবে না', 'No animal service is active; bookings will not arrive'),
+                  style: TextStyle(color: scheme.onErrorContainer, fontWeight: FontWeight.w700),
+                ),
+                trailing: Icon(Icons.chevron_right, color: scheme.onErrorContainer),
+                onTap: () => widget.openSection('offerings'),
+              ),
+            ),
           if (hasProfile)
             Card(
               margin: const EdgeInsets.only(top: 12),
@@ -539,6 +581,36 @@ class _PartnerDashboardState extends State<PartnerDashboard>
               ),
             if (widget.summary['primaryRole'] == 'DOCTOR')
               link(
+                Icons.volunteer_activism_outlined,
+                t('ফ্রি জোন', 'Free Zone'),
+                t(
+                  'সময় ঠিক করে খামারিদের ফ্রি চিকিৎসা দিন',
+                  'Open a time window and treat farmers for free',
+                ),
+                freeZone,
+              ),
+            if (widget.summary['primaryRole'] == 'DOCTOR')
+              link(
+                Icons.insights_outlined,
+                t('ভিজিটর ও অনুরোধ', 'Visitors and requests'),
+                t(
+                  'কতজন দেখেছেন, ক্লিক করেছেন, কোন এলাকা থেকে',
+                  'Who viewed and clicked, and from where',
+                ),
+                traffic,
+              ),
+            if (widget.summary['primaryRole'] == 'DOCTOR')
+              link(
+                Icons.workspace_premium_outlined,
+                t('প্যাকেজ ও বিল', 'Package and bills'),
+                t(
+                  'মাসিক প্যাকেজ নিন ও তালিকায় থাকুন',
+                  'Buy a monthly package and stay listed',
+                ),
+                packages,
+              ),
+            if (widget.summary['primaryRole'] == 'DOCTOR')
+              link(
                 Icons.schedule_outlined,
                 t('পরামর্শের সময়সূচি', 'Consultation availability'),
                 t(
@@ -573,6 +645,27 @@ class _PartnerDashboardState extends State<PartnerDashboard>
                       download: widget.api.telemedDownload,
                       english: widget.english,
                       isDoctor: true,
+                      animalArtwork: (code) => AssetImage(
+                        animalArtworkPath(speciesArtworkKey(code)),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (widget.summary['primaryRole'] == 'DOCTOR' ||
+                widget.summary['primaryRole'] == 'AI_TECHNICIAN')
+              link(
+                Icons.account_balance_wallet_outlined,
+                t('আয় ও ক্যাশ আউট', 'Earnings and cash-out'),
+                t(
+                  'পরের পেআউট, অ্যাকাউন্ট ও ইতিহাস',
+                  'Next payout, accounts and history',
+                ),
+                () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => PartnerPayoutsPage(
+                      api: widget.api,
+                      english: widget.english,
                     ),
                   ),
                 ),
@@ -583,6 +676,27 @@ class _PartnerDashboardState extends State<PartnerDashboard>
                 t('বার্তা ও কল', 'Messages and calls'),
                 t('কনসালটেশনের কথোপকথন', 'Consultation conversations'),
                 messages,
+              ),
+            if (widget.summary['primaryRole'] == 'AI_TECHNICIAN')
+              link(
+                Icons.science_outlined,
+                t('সেবা কোম্পানি', 'Semen companies'),
+                t(
+                  'আমন্ত্রণ, ডেলিভারি ও কোম্পানির স্টক',
+                  'Invitations, deliveries and company stock',
+                ),
+                () => Navigator.of(context)
+                    .push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => SemenCompanyPage(
+                          api: widget.api,
+                          english: widget.english,
+                        ),
+                      ),
+                    )
+                    .then((_) {
+                      if (mounted) load();
+                    }),
               ),
             link(
               Icons.assignment_outlined,
@@ -608,6 +722,25 @@ class _PartnerDashboardState extends State<PartnerDashboard>
     );
   }
 
+  void packages() => PartnerPackagePage.open(
+    context,
+    api: widget.api,
+    english: widget.english,
+  );
+
+  void traffic() => PartnerTrafficPage.open(
+    context,
+    api: widget.api,
+    english: widget.english,
+  );
+
+  /// ফ্রি জোন: open a timed window and treat waiting farmers for free.
+  void freeZone() => PartnerFreeZonePage.open(
+    context,
+    api: widget.api,
+    english: widget.english,
+  );
+
   void messages() => Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => TelemedInbox(
@@ -622,7 +755,20 @@ class _PartnerDashboardState extends State<PartnerDashboard>
   );
 
   @override
-  Widget build(BuildContext context) => TelemedCallMonitor(
+  Widget build(BuildContext context) {
+    // A technician gets the technician workspace instead of the partner dashboard: none of the doctor's bookings, calls
+    // or readiness rows apply to them. Other roles fall through to the existing dashboard untouched.
+    if (hasProfile && widget.summary['primaryRole'] == 'AI_TECHNICIAN') {
+      return TechnicianShell(
+        api: widget.api,
+        summary: widget.summary,
+        english: widget.english,
+        onSignOut: () async => widget.signOut(),
+        onOpenDocuments: () => widget.openDocuments(),
+        onChangeLanguage: widget.changeLanguage,
+      );
+    }
+    return TelemedCallMonitor(
     isDoctor: widget.summary['primaryRole'] == 'DOCTOR',
     enabled: hasProfile && widget.summary['primaryRole'] == 'DOCTOR',
     userId: (widget.summary['user'] as Map?)?['id']?.toString(),
@@ -711,6 +857,47 @@ class _PartnerDashboardState extends State<PartnerDashboard>
                     messages();
                   },
                 ),
+              if (widget.summary['primaryRole'] == 'DOCTOR') ...[
+                ListTile(
+                  leading: const Icon(Icons.volunteer_activism_outlined),
+                  title: Text(t('ফ্রি জোন', 'Free Zone')),
+                  onTap: () {
+                    Navigator.pop(context);
+                    freeZone();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.insights_outlined),
+                  title: Text(t('ভিজিটর ও অনুরোধ', 'Visitors and requests')),
+                  onTap: () {
+                    Navigator.pop(context);
+                    traffic();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.workspace_premium_outlined),
+                  title: Text(t('প্যাকেজ ও বিল', 'Package and bills')),
+                  onTap: () {
+                    Navigator.pop(context);
+                    packages();
+                  },
+                ),
+              ],
+              // COMMUNITY BEGIN
+              PartnerCommunityEntry(
+                api: PartnerCommunityApi(widget.api),
+                onOpen: () {
+                  Navigator.pop(context);
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => PartnerCommunityScreen(
+                        api: PartnerCommunityApi(widget.api),
+                      ),
+                    ),
+                  );
+                },
+              ),
+              // COMMUNITY END
               ListTile(
                 leading: const Icon(Icons.folder_outlined),
                 title: Text(t('ডকুমেন্ট', 'Documents')),
@@ -785,10 +972,20 @@ class _PartnerDashboardState extends State<PartnerDashboard>
                         Icons.menu_book_outlined,
                         t('সেবা ক্যাটালগ', 'Service catalog'),
                         t(
-                          'প্রাণী অনুযায়ী সেবা খুঁজুন',
-                          'Find services by animal',
+                          'অনলাইন, হোম ভিজিট ও ক্লিনিক অনুযায়ী সেবা সাজান',
+                          'Set up online, home visit and clinic services',
                         ),
                         () => widget.openSection('catalog'),
+                      ),
+                    if (widget.summary['primaryRole'] == 'DOCTOR')
+                      link(
+                        Icons.edit_calendar_outlined,
+                        t('হোম ভিজিটের শিডিউল', 'Home visit schedule'),
+                        t(
+                          'কোন দিন কোন এলাকায় যাবেন ঠিক করুন',
+                          'Plan which area you visit on which day',
+                        ),
+                        () => widget.openSection('home_plan'),
                       ),
                     if (widget.summary['primaryRole'] == 'DOCTOR')
                       link(
@@ -875,7 +1072,8 @@ class _PartnerDashboardState extends State<PartnerDashboard>
         ],
       ),
     ),
-  );
+    );
+  }
 }
 
 class PartnerNotifications extends StatefulWidget {
@@ -890,7 +1088,8 @@ class PartnerNotifications extends StatefulWidget {
   State<PartnerNotifications> createState() => _PartnerNotificationsState();
 }
 
-class _PartnerNotificationsState extends State<PartnerNotifications> {
+class _PartnerNotificationsState extends State<PartnerNotifications>
+    with WidgetsBindingObserver {
   List<Json> items = [];
   bool loading = true;
   String? error;
@@ -898,7 +1097,25 @@ class _PartnerNotificationsState extends State<PartnerNotifications> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    TelemedPush.inboxRevision.addListener(refreshInbox);
     load();
+  }
+
+  void refreshInbox() {
+    if (mounted && !loading) load();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) refreshInbox();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    TelemedPush.inboxRevision.removeListener(refreshInbox);
+    super.dispose();
   }
 
   Future<void> load() async {

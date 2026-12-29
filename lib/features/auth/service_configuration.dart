@@ -10,6 +10,8 @@ class ServiceConfiguration extends StatefulWidget {
     required this.baseUrl,
     required this.english,
     this.offering,
+    this.species,
+    this.instantPermission,
     this.onManageMedia,
     this.onAddImage,
     this.onAddVideo,
@@ -18,6 +20,12 @@ class ServiceConfiguration extends StatefulWidget {
 
   final Map catalog;
   final Map? offering;
+
+  /// The one species this gig is for: `{code, labelBn, labelEn}`.
+  final Map? species;
+
+  /// Whether the admin allows instant calls. Null hides the booking options.
+  final bool? instantPermission;
   final String baseUrl;
   final bool english;
   final VoidCallback? onManageMedia;
@@ -30,16 +38,28 @@ class ServiceConfiguration extends StatefulWidget {
 }
 
 class _ServiceConfigurationState extends State<ServiceConfiguration> {
-  late final TextEditingController price, duration, description, includes;
+  late final TextEditingController price,
+      instantPrice,
+      duration,
+      description,
+      includes;
   late final String initialDescription,
       initialIncludes,
       priceInitial,
+      instantInitial,
       durationInitial;
   String? error;
   bool uploading = false;
+  bool scheduled = true;
+  bool instant = false;
   bool imageSubmitted = false;
   bool videoSubmitted = false;
   String t(String bn, String en) => widget.english ? en : bn;
+
+  /// Editing keeps both fees visible; booking options are switched on the card.
+  bool get showInstantFee =>
+      widget.instantPermission == true && (instant || widget.offering != null);
+  bool get showFee => widget.offering != null || scheduled || !instant;
 
   @override
   void initState() {
@@ -70,7 +90,14 @@ class _ServiceConfigurationState extends State<ServiceConfiguration> {
           c['suggestedDurationMinutes']?.toString() ??
           '',
     );
+    instantPrice = TextEditingController(
+      text:
+          pending?['instantPriceBdt']?.toString() ??
+          o?['instantPriceBdt']?.toString() ??
+          price.text,
+    );
     priceInitial = price.text;
+    instantInitial = instantPrice.text;
     durationInitial = duration.text;
     description = TextEditingController(text: initialDescription);
     includes = TextEditingController(text: initialIncludes);
@@ -78,7 +105,7 @@ class _ServiceConfigurationState extends State<ServiceConfiguration> {
 
   @override
   void dispose() {
-    for (final c in [price, duration, description, includes]) {
+    for (final c in [price, instantPrice, duration, description, includes]) {
       c.dispose();
     }
     super.dispose();
@@ -93,7 +120,10 @@ class _ServiceConfigurationState extends State<ServiceConfiguration> {
   }
 
   void submit() {
-    final amount = double.tryParse(normalizeDigits(price.text));
+    final instantAmount = double.tryParse(normalizeDigits(instantPrice.text));
+    final amount = showFee
+        ? double.tryParse(normalizeDigits(price.text))
+        : instantAmount;
     final minutes = duration.text.trim().isEmpty
         ? null
         : int.tryParse(normalizeDigits(duration.text));
@@ -113,14 +143,21 @@ class _ServiceConfigurationState extends State<ServiceConfiguration> {
         amount < 0 ||
         (min != null && amount < min) ||
         (max != null && amount > max) ||
+        (showInstantFee &&
+            (instantAmount == null ||
+                !instantAmount.isFinite ||
+                instantAmount <= 0 ||
+                (min != null && instantAmount < min) ||
+                (max != null && instantAmount > max))) ||
         (duration.text.trim().isNotEmpty &&
             (minutes == null || minutes < 5 || minutes > 1440)) ||
+        (widget.instantPermission != null && !scheduled && !instant) ||
         points.length > 10 ||
         points.any((s) => s.length > 80) ||
         description.text.length > 3000) {
       setState(
         () => error = t(
-          'ফি, সময় ও বিবরণ যাচাই করুন। প্রতিটি পয়েন্ট সর্বোচ্চ ৮০ অক্ষর।',
+          'ফি, সময়, বুকিংয়ের ধরন ও বিবরণ যাচাই করুন। প্রতিটি পয়েন্ট সর্বোচ্চ ৮০ অক্ষর।',
           'Check the fee, duration and description. Each item can contain 80 characters.',
         ),
       );
@@ -130,6 +167,11 @@ class _ServiceConfigurationState extends State<ServiceConfiguration> {
     if (widget.offering == null ||
         amount != double.tryParse(normalizeDigits(priceInitial))) {
       result['priceBdt'] = amount;
+    }
+    if (showInstantFee &&
+        (widget.offering == null ||
+            instantAmount != double.tryParse(normalizeDigits(instantInitial)))) {
+      result['instantPriceBdt'] = instantAmount;
     }
     if (minutes != null &&
         (widget.offering == null || minutes.toString() != durationInitial)) {
@@ -141,8 +183,30 @@ class _ServiceConfigurationState extends State<ServiceConfiguration> {
     if (includes.text.trim() != initialIncludes) {
       result['includes'] = points;
     }
-    if (widget.offering == null) result['catalogId'] = widget.catalog['id'];
+    if (widget.offering == null) {
+      result['catalogId'] = widget.catalog['id'];
+      if (widget.species != null) result['species'] = widget.species!['code'];
+      if (widget.instantPermission != null) {
+        result['bookingModes'] = [
+          if (scheduled) 'SCHEDULED',
+          if (instant) 'INSTANT',
+        ];
+      }
+    }
     Navigator.of(context).pop(result.isEmpty ? null : result);
+  }
+
+  Widget _feeField(TextEditingController controller, String label) {
+    final min = widget.catalog['minPriceBdt'];
+    final max = widget.catalog['maxPriceBdt'];
+    return TextField(
+      controller: controller,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      decoration: InputDecoration(
+        labelText: label,
+        helperText: min != null && max != null ? '$min – $max' : null,
+      ),
+    );
   }
 
   void openImage(String path) {
@@ -208,7 +272,19 @@ class _ServiceConfigurationState extends State<ServiceConfiguration> {
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                Text(title, style: theme.textTheme.headlineSmall),
+                if (widget.species != null)
+                  Text(
+                    widget.species![widget.english ? 'labelEn' : 'labelBn']
+                            ?.toString() ??
+                        '',
+                    style: theme.textTheme.headlineSmall,
+                  ),
+                Text(
+                  title,
+                  style: widget.species == null
+                      ? theme.textTheme.headlineSmall
+                      : theme.textTheme.titleMedium,
+                ),
                 const SizedBox(height: 8),
                 Text(
                   t(
@@ -345,20 +421,48 @@ class _ServiceConfigurationState extends State<ServiceConfiguration> {
                         : Text('${c['videoDurationSec']} s'),
                   ),
                 const SizedBox(height: 16),
-                TextField(
-                  controller: price,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
+                if (widget.instantPermission != null &&
+                    widget.offering == null) ...[
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(t('শিডিউল নিন', 'Scheduled')),
+                    value: scheduled,
+                    onChanged: (v) => setState(() => scheduled = v == true),
                   ),
-                  decoration: InputDecoration(
-                    labelText: t('ফি (টাকা)', 'Fee (BDT)'),
-                    helperText:
-                        c['minPriceBdt'] != null && c['maxPriceBdt'] != null
-                        ? '${c['minPriceBdt']} – ${c['maxPriceBdt']}'
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(t('এখনই কল', 'Instant call')),
+                    subtitle: widget.instantPermission!
+                        ? null
+                        : Text(
+                            t(
+                              'অ্যাডমিনের অনুমতি লাগবে',
+                              'Admin permission required',
+                            ),
+                          ),
+                    value: instant,
+                    onChanged: widget.instantPermission!
+                        ? (v) => setState(() => instant = v == true)
                         : null,
                   ),
-                ),
-                const SizedBox(height: 12),
+                  const SizedBox(height: 12),
+                ],
+                if (showFee) ...[
+                  _feeField(
+                    price,
+                    widget.instantPermission == null
+                        ? t('ফি (টাকা)', 'Fee (BDT)')
+                        : t('শিডিউলের ফি (টাকা)', 'Scheduled fee (BDT)'),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (showInstantFee) ...[
+                  _feeField(
+                    instantPrice,
+                    t('এখনই কলের ফি (টাকা)', 'Instant call fee (BDT)'),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 TextField(
                   controller: duration,
                   keyboardType: TextInputType.number,

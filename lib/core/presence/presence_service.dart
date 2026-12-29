@@ -122,7 +122,7 @@ class PresenceService {
     }
 
     await beat();
-    timer = Timer.periodic(const Duration(seconds: 30), (_) async {
+    timer = Timer.periodic(const Duration(seconds: 25), (_) async {
       await beat();
       final stale =
           lastOk == null ||
@@ -159,6 +159,8 @@ class PresenceService {
             priority: Priority.high,
           ),
         ),
+        // Tapping this brings the doctor to the dashboard, not to whatever page was last open.
+        payload: 'app',
       );
     } catch (_) {
       // Best-effort nudge only; a failure here must not crash the service.

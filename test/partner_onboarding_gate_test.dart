@@ -184,4 +184,50 @@ void main() {
 
     expect(find.text('Existing partner flow'), findsOneWidget);
   });
+
+  testWidgets('a sign-in that happens later opens the step over the flow', (
+    tester,
+  ) async {
+    final harness = _harness();
+    final api = _api(harness.calls, harness.state);
+    api.testSession = false;
+    await _pump(tester, api);
+
+    // Nobody is signed in: the existing flow (its login) shows, no API call.
+    expect(find.text('Existing partner flow'), findsOneWidget);
+    expect(harness.calls, isEmpty);
+
+    api.testSession = true; // the person signs in inside the existing flow
+    await tester.pumpAndSettle();
+
+    expect(find.text('আপনি কোন ধরনের সেবা আগে চালু করতে চান?'), findsOneWidget);
+    expect(harness.calls, [
+      'GET /api/mobile/partner/onboarding/$_partnerWorkflowKey',
+    ]);
+
+    await tester.tap(find.text('এড়িয়ে যান'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('আপনি কোন ধরনের সেবা আগে চালু করতে চান?'), findsNothing);
+    expect(find.text('Existing partner flow'), findsOneWidget);
+  });
+
+  testWidgets('a later sign-in with a completed workflow shows nothing', (
+    tester,
+  ) async {
+    final harness = _harness();
+    harness.state['status'] = 'COMPLETED';
+    final api = _api(harness.calls, harness.state);
+    api.testSession = false;
+    await _pump(tester, api);
+
+    api.testSession = true;
+    await tester.pumpAndSettle();
+
+    expect(find.text('আপনি কোন ধরনের সেবা আগে চালু করতে চান?'), findsNothing);
+    expect(find.text('Existing partner flow'), findsOneWidget);
+    expect(harness.calls, [
+      'GET /api/mobile/partner/onboarding/$_partnerWorkflowKey',
+    ]);
+  });
 }

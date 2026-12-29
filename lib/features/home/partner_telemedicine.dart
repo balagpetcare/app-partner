@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/network/partner_api.dart';
 import '../../core/presence/presence_service.dart';
+import '../auth/animal_artwork.dart';
 import 'doctor_schedule.dart';
 
 import 'package:telemed_mobile/telemed_mobile.dart';
@@ -376,6 +377,21 @@ class _PartnerTelemedicineState extends State<PartnerTelemedicine> {
             t('বার্তা ও সেশন ইতিহাস', 'Messages and session history'),
           ),
         ),
+        const SizedBox(height: 8),
+        // R10: a doctor checks a sheet a patient shows them — their own, or one they are about to
+        // consult on. The code opens the record only for a patient, the issuing doctor or an admin.
+        OutlinedButton.icon(
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => TelemedPrescriptionScan(
+                request: widget.api.telemedRequest,
+                english: widget.english,
+              ),
+            ),
+          ),
+          icon: const Icon(Icons.qr_code_scanner),
+          label: Text(t('প্রেস্ক্রিপশন যাচাই', 'Verify prescription')),
+        ),
         if (selectedSection == 3)
           OutlinedButton.icon(
             onPressed: () => Navigator.of(context).push(
@@ -400,6 +416,8 @@ class _PartnerTelemedicineState extends State<PartnerTelemedicine> {
                   download: widget.api.telemedDownload,
                   english: widget.english,
                   isDoctor: true,
+                  animalArtwork: (code) =>
+                      AssetImage(animalArtworkPath(speciesArtworkKey(code))),
                 ),
               ),
             ),

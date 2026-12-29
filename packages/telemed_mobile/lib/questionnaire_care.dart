@@ -405,6 +405,9 @@ class _TelemedQuestionnaireBuilderPageState
   String? error;
   String? speciesCode;
   String? speciesLabel;
+  /// Question-bank group of the animal's species (dog, cattle ...). Sent with the doctor's own saved
+  /// questions so a question written for a dog is not offered on a goat consultation.
+  String? planGroup;
   List<CareJson> categories = [];
   List<CareJson> sets = [];
   Map<String, CareJson> byCode = {};
@@ -435,19 +438,37 @@ class _TelemedQuestionnaireBuilderPageState
     });
     try {
       List<String> known = [];
+      String? sex;
       try {
         final summary = await widget.request(
           'GET',
           '/api/telemed/service/${widget.consultationId}/patient-summary',
         );
         known = (summary['answers'] as Map? ?? {}).keys.cast<String>().toList();
+        // Milk and pregnancy questions are marked FEMALE in the bank. Without the animal's sex they
+        // would be offered for a bull or a male dog, so pass it whenever the summary knows it.
+        final animal = summary['animal'] is Map ? summary['animal'] as Map : const {};
+        final answers = (summary['answers'] as Map? ?? const {});
+        final rawSex = (animal['sex'] ?? answers['g_sex'] ?? answers['sex'])
+            ?.toString()
+            .trim() ??
+            '';
+        final upper = rawSex.toUpperCase();
+        sex = upper == 'MALE' || rawSex == 'পুরুষ'
+            ? 'MALE'
+            : upper == 'FEMALE' || rawSex == 'স্ত্রী' || rawSex == 'মহিলা'
+            ? 'FEMALE'
+            : null;
       } catch (_) {
         // Patient-summary is a convenience lookup; a form can still be built without it.
       }
-      final q = speciesCode == null
-          ? ''
-          : '?species=$speciesCode&known=${known.join(',')}';
-      final plan = await widget.request('GET', '/api/telemed/question-plan$q');
+      final query = <String>[
+        if (speciesCode != null)
+          'species=${Uri.encodeQueryComponent(speciesCode!)}',
+        'known=${known.join(',')}',
+        if (sex != null) 'sex=$sex',
+      ].join('&');
+      final plan = await widget.request('GET', '/api/telemed/question-plan?$query');
       if (speciesCode != null && speciesLabel == null) {
         try {
           final catalog = await widget.request('GET', '/api/telemed/animal-catalog');
@@ -472,18 +493,24 @@ class _TelemedQuestionnaireBuilderPageState
         setState(() {
           categories = cats;
           byCode = map;
+          planGroup = plan['group']?.toString();
           sets = (plan['sets'] as List? ?? [])
               .whereType<Map>()
               .map(CareJson.from)
               .toList();
         });
-    } catch (_) {
+    } catch (caught) {
       if (mounted)
         setState(
-          () => error = t(
-            'প্রশ্নের তালিকা পাওয়া যায়নি।',
-            'Could not load questions.',
-          ),
+          () => error = careOffline(caught)
+              ? t(
+                  'ইন্টারনেট সংযোগ নেই। সংযোগ ফিরে এলে আবার চেষ্টা করুন।',
+                  'No internet connection. Retry when you are back online.',
+                )
+              : t(
+                  'প্রশ্নের তালিকা পাওয়া যায়নি। আবার চেষ্টা করুন।',
+                  'Could not load the questions. Please retry.',
+                ),
         );
     } finally {
       if (mounted) setState(() => loading = false);
@@ -534,6 +561,37 @@ class _TelemedQuestionnaireBuilderPageState
     });
   }
 
+  /// A question the doctor writes here, which the bank does not have. Keeping it is optional: the
+  /// doctor may save it for the next consultation of the same species group, or use it once.
+  Future<void> addOwnQuestion() async {
+    final created = await showDialog<CareJson>(
+      context: context,
+      builder: (_) => _OwnQuestionDialog(
+        english: widget.english,
+        request: widget.request,
+        groupCode: planGroup,
+        groupLabel: speciesLabel,
+      ),
+    );
+    if (created == null || !mounted) return;
+    setState(() {
+      final code = created['code'] as String;
+      byCode[code] = created;
+      final index = categories.indexWhere((c) => c['code'] == 'my_questions');
+      if (index >= 0) {
+        final list = categories[index]['questions'];
+        if (list is List) list.add(created);
+      } else {
+        categories.insert(0, CareJson.from({
+          'code': 'my_questions',
+          'title': t('আমার নিজের প্রশ্ন', 'My own questions'),
+          'questions': [created],
+        }));
+      }
+      if (selected.length < _maxQuestions) selected.add(code);
+    });
+  }
+
   Future<void> send() async {
     if (selected.isEmpty || sending) return;
     setState(() => sending = true);
@@ -565,15 +623,20 @@ class _TelemedQuestionnaireBuilderPageState
           if (note.text.trim().isNotEmpty) 'note': note.text.trim()},
       );
       if (mounted) Navigator.pop(context, true);
-    } catch (_) {
+    } catch (caught) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              t(
-                'পাঠানো যায়নি। আবার চেষ্টা করুন।',
-                'Could not send. Please retry.',
-              ),
+              careOffline(caught)
+                  ? t(
+                      'ইন্টারনেট সংযোগ নেই। সংযোগ ফিরে এলে আবার পাঠান।',
+                      'No internet connection. Send again when you are back online.',
+                    )
+                  : t(
+                      'সার্ভার প্রশ্নপত্রটি নেয়নি। আবার চেষ্টা করুন।',
+                      'The server did not accept the form. Please retry.',
+                    ),
             ),
           ),
         );
@@ -593,16 +656,6 @@ class _TelemedQuestionnaireBuilderPageState
     return Scaffold(
       appBar: AppBar(
         centerTitle: false,
-        actions: [
-          if (!preview)
-            IconButton(
-              tooltip: t('প্রশ্নের ধরন দেখুন', 'Preview answer types'),
-              icon: const Icon(Icons.view_agenda_outlined),
-              onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                builder: (_) => _AnswerTypesPreview(english: widget.english),
-              )),
-            ),
-        ],
         title: widget.patientName != null && !preview ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(t('প্রশ্নপত্র পাঠান', 'Send questionnaire')),
           Text([widget.patientName, speciesLabel].whereType<String>().join(' · '), style: TelemedTheme.of(context).textTheme.labelSmall),
@@ -631,6 +684,62 @@ class _TelemedQuestionnaireBuilderPageState
     );
   }
 
+  /// One horizontally scrollable row of quick-set cards (R9): the species guide first and highlighted,
+  /// each card showing its icon, title and how many of its questions apply to this animal.
+  Widget _quickSetRow(ColorScheme scheme) {
+    final guideIndex = sets.indexWhere((s) {
+      final title = (s['title']?.toString() ?? '').toLowerCase();
+      return title.contains('নির্দেশিকা') || title.contains('guide');
+    });
+    final ordered = <int>[
+      if (guideIndex >= 0) guideIndex,
+      for (var i = 0; i < sets.length; i++) if (i != guideIndex) i,
+    ];
+    return SizedBox(
+      height: 96,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: ordered.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 8),
+        itemBuilder: (context, position) {
+          final index = ordered[position];
+          final s = sets[index];
+          final codes = (s['itemCodes'] as List? ?? []).whereType<String>().toList();
+          final isGuide = index == guideIndex;
+          final isSelected = codes.isNotEmpty && codes.every(selected.contains);
+          final count = codes.where(byCode.containsKey).length;
+          final fill = isSelected ? scheme.primaryContainer : (isGuide ? scheme.secondaryContainer : scheme.surface);
+          final fg = isSelected ? scheme.onPrimaryContainer : (isGuide ? scheme.onSecondaryContainer : scheme.onSurface);
+          return SizedBox(
+            width: 168,
+            child: Material(
+              color: fill,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(TelemedTokens.radiusCard),
+                side: BorderSide(color: isGuide ? scheme.primary : scheme.outlineVariant),
+              ),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(TelemedTokens.radiusCard),
+                onTap: () => toggleSet(s),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                    Icon(isGuide ? Icons.menu_book : (isSelected ? Icons.check_circle : Icons.playlist_add_check), color: fg),
+                    Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(s['title']?.toString() ?? '', maxLines: 2, overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: fg)),
+                      Text(t('${count} প্রশ্ন', '$count questions'),
+                        style: TextStyle(fontSize: 11, color: isGuide || isSelected ? fg : scheme.onSurfaceVariant)),
+                    ]),
+                  ]),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
   Widget _buildSelector(ColorScheme scheme) {
     return Column(
       children: [
@@ -647,24 +756,20 @@ class _TelemedQuestionnaireBuilderPageState
                   style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final s in sets)
-                      FilterChip(
-                        label: Text(s['title']?.toString() ?? ''),
-                        selected: (s['itemCodes'] as List? ?? [])
-                            .whereType<String>()
-                            .every(selected.contains),
-                        onSelected: (_) => toggleSet(s),
-                      ),
-                  ],
-                ),
+                _quickSetRow(scheme),
                 const SizedBox(height: 10),
               ],
               Text(t('প্রশ্ন বাছুন', 'Select questions'), style: const TextStyle(fontWeight: FontWeight.w700)),
-              const SizedBox(height: 12),
+              const SizedBox(height: 4),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  onPressed: addOwnQuestion,
+                  icon: const Icon(Icons.edit_note),
+                  label: Text(t('নিজের প্রশ্ন যোগ করুন', 'Add my own question')),
+                ),
+              ),
+              const SizedBox(height: 4),
               if (categories.isEmpty)
                 Text(t('এই প্রজাতির জন্য প্রশ্ন নেই।', 'No questions for this species.')),
               for (var i = 0; i < categories.length; i++)
@@ -923,95 +1028,177 @@ class _TelemedQuestionnaireBuilderPageState
   }
 }
 
-/// A local preview of the answer controls. Sample entries are never submitted.
-class _AnswerTypesPreview extends StatefulWidget {
-  const _AnswerTypesPreview({required this.english});
+/// Writes one question that the bank does not have.
+///
+/// Two ways out: use it once on this form, or keep it for later consultations of the same species
+/// group. Keeping it stores it under the doctor's own account only — the shared bank is unchanged,
+/// and no other doctor sees it.
+class _OwnQuestionDialog extends StatefulWidget {
+  const _OwnQuestionDialog({
+    required this.english,
+    required this.request,
+    required this.groupCode,
+    required this.groupLabel,
+  });
   final bool english;
+  final CareRequest request;
+  final String? groupCode;
+  final String? groupLabel;
   @override
-  State<_AnswerTypesPreview> createState() => _AnswerTypesPreviewState();
+  State<_OwnQuestionDialog> createState() => _OwnQuestionDialogState();
 }
 
-class _AnswerTypesPreviewState extends State<_AnswerTypesPreview> {
-  final selected = <String>{};
-  final number = TextEditingController(text: '104');
+class _OwnQuestionDialogState extends State<_OwnQuestionDialog> {
   final text = TextEditingController();
+  final option = TextEditingController();
+  final unit = TextEditingController();
+  final options = <String>[];
+  String type = 'text';
+  bool keep = true;
+  bool busy = false;
+  String? error;
   String t(String bn, String en) => _t(widget.english, bn, en);
-  @override
-  void initState() {
-    super.initState();
-    selected.addAll([t('ফোলা', 'Swollen'), t('গরম', 'Hot')]);
-    text.text = t('প্যারাসিটামল ইনজেকশন একবার', 'Example medicine entry');
-  }
+
   @override
   void dispose() {
-    number.dispose();
     text.dispose();
+    option.dispose();
+    unit.dispose();
     super.dispose();
   }
 
-  void adjust(int delta) {
-    final value = (num.tryParse(number.text) ?? 0) + delta;
-    setState(() => number.text = value.toString());
+  bool get valid =>
+      text.text.trim().length >= 3 &&
+      (type != 'single' && type != 'multi' || options.length >= 2);
+
+  void addOption() {
+    final value = option.text.trim();
+    if (value.isEmpty || options.contains(value) || options.length >= 12) return;
+    setState(() {
+      options.add(value);
+      option.clear();
+    });
   }
 
-  Widget card(String hint, String type, String question, Widget child) {
-    final scheme = TelemedTheme.of(context).colorScheme;
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      color: scheme.surface,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(TelemedTokens.radiusCard), side: BorderSide(color: scheme.outlineVariant)),
-      child: Padding(padding: const EdgeInsets.all(TelemedTokens.spaceLG), child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(children: [Expanded(child: Text(hint, style: TelemedTheme.of(context).textTheme.bodySmall)), Chip(label: Text(type))]),
-          Text(question, style: TelemedTheme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 12),
-          child,
-        ],
-      )),
-    );
+  /// Form-free questions get a code of their own; a saved one uses the tail of its row id, because a
+  /// sent form allows 20 characters for a question id.
+  Future<void> confirm() async {
+    if (!valid || busy) return;
+    final body = <String, dynamic>{
+      'text': text.text.trim(),
+      'type': type,
+      if (type == 'single' || type == 'multi') 'options': options,
+      if (type == 'number' && unit.text.trim().isNotEmpty) 'unit': unit.text.trim(),
+      if (widget.groupCode != null) 'groupCode': widget.groupCode,
+    };
+    var code = 'm${DateTime.now().millisecondsSinceEpoch}';
+    String? rowId;
+    if (keep) {
+      setState(() {
+        busy = true;
+        error = null;
+      });
+      try {
+        final saved = await widget.request('POST', '/api/telemed/my-questions', body);
+        rowId = saved['id']?.toString();
+        if (rowId != null && rowId.length > 12) {
+          code = 'dq${rowId.substring(rowId.length - 12)}';
+        }
+      } catch (_) {
+        if (!mounted) return;
+        setState(() {
+          busy = false;
+          error = t('সংরক্ষণ করা যায়নি। প্রশ্নটি শুধু এই ফর্মে যোগ করতে পারেন।',
+            'Could not save it. You can still add it to this form only.');
+        });
+        return;
+      }
+    }
+    if (!mounted) return;
+    Navigator.pop(context, <String, dynamic>{
+      'code': code,
+      'text': body['text'],
+      'type': type,
+      if (type == 'single' || type == 'multi') 'options': options,
+      if (body['unit'] != null) 'unit': body['unit'],
+      'key': null,
+      'flags': null,
+      if (rowId != null) 'doctorQuestionId': rowId,
+    });
   }
 
   @override
   Widget build(BuildContext context) => TelemedTheme(
-    child: Builder(builder: _buildTelemedContent),
-  );
-
-  Widget _buildTelemedContent(BuildContext context) => Scaffold(
-    appBar: AppBar(centerTitle: false, leading: const BackButton(), title: Column(
-      crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min,
-      children: [Text(t('প্রশ্নের ধরন', 'Answer types')),
-        Text(t('একই পাতায় তিনটি নমুনা', 'Three examples on one page'), style: TelemedTheme.of(context).textTheme.labelSmall)],
-    )),
-    body: ListView(padding: const EdgeInsets.all(TelemedTokens.spaceLG), children: [
-      Align(alignment: AlignmentDirectional.centerStart, child: Chip(
-        avatar: const Icon(Icons.info_outline, size: 16),
-        label: Text(t('নমুনা তথ্য — প্রকৃত মান নয়', 'Sample data — not real values')),
-      )),
-      card(t('একাধিক বাছুন', 'Select multiple'), t('বাছাই', 'Choice'),
-        t('ওলানের অবস্থা কেমন?', 'What is the udder condition?'),
-        Wrap(spacing: 8, runSpacing: 8, children: [
-          for (final option in [t('স্বাভাবিক', 'Normal'), t('ফোলা', 'Swollen'), t('শক্ত', 'Hard'), t('গরম', 'Hot')])
-            FilterChip(showCheckmark: false, label: Text(option), selected: selected.contains(option), onSelected: (v) => setState(() {
-              if (v) selected.add(option); else selected.remove(option);
-            })),
-        ])),
-      card(t('সংখ্যা লিখুন', 'Enter a number'), t('সংখ্যা', 'Number'),
-        t('থার্মোমিটারে তাপমাত্রা কত?', 'What is the temperature?'),
-        Row(children: [
-          IconButton.filledTonal(onPressed: () => adjust(-1), tooltip: t('কমান', 'Decrease'), icon: const Icon(Icons.remove)),
-          const SizedBox(width: 8),
-          Expanded(child: TextField(controller: number, textAlign: TextAlign.center,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-            decoration: const InputDecoration(border: OutlineInputBorder()))),
-          const SizedBox(width: 8),
-          IconButton.filledTonal(onPressed: () => adjust(1), tooltip: t('বাড়ান', 'Increase'), icon: const Icon(Icons.add)),
-          const SizedBox(width: 8), Text(t('°ফা', '°F')),
-        ])),
-      card(t('লিখে জানান', 'Write an answer'), t('লেখা', 'Text'),
-        t('কী ওষুধ দিয়েছেন? (নাম লিখুন)', 'What medicine was given? (Enter the name)'),
-        TextField(controller: text, maxLines: 3, decoration: const InputDecoration(border: OutlineInputBorder()))),
-    ]),
+    child: Builder(builder: (context) {
+      final scheme = TelemedTheme.of(context).colorScheme;
+      return AlertDialog(
+        title: Text(t('নিজের প্রশ্ন যোগ করুন', 'Add my own question')),
+        content: SizedBox(
+          width: 420,
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              TextField(controller: text, maxLength: 200, maxLines: 2,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(labelText: t('প্রশ্ন', 'Question'), counterText: '',
+                  border: const OutlineInputBorder())),
+              const SizedBox(height: 12),
+              Text(t('উত্তরের ধরন', 'Answer type'), style: TelemedTheme.of(context).textTheme.labelMedium),
+              const SizedBox(height: 6),
+              Wrap(spacing: 6, runSpacing: 6, children: [
+                for (final kind in ['text', 'single', 'multi', 'number'])
+                  ChoiceChip(label: Text(_typeLabel(widget.english, kind)), selected: type == kind,
+                    onSelected: (_) => setState(() => type = kind)),
+              ]),
+              if (type == 'single' || type == 'multi') ...[
+                const SizedBox(height: 12),
+                Row(children: [
+                  Expanded(child: TextField(controller: option, maxLength: 60,
+                    onSubmitted: (_) => addOption(),
+                    decoration: InputDecoration(labelText: t('বিকল্প লিখুন', 'Add an option'), counterText: '',
+                      border: const OutlineInputBorder()))),
+                  const SizedBox(width: 8),
+                  IconButton.filledTonal(onPressed: addOption, tooltip: t('যোগ করুন', 'Add'),
+                    icon: const Icon(Icons.add)),
+                ]),
+                if (options.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8),
+                  child: Wrap(spacing: 6, runSpacing: 6, children: [
+                    for (final value in options)
+                      InputChip(label: Text(value),
+                        onDeleted: () => setState(() => options.remove(value))),
+                  ])),
+                if (options.length < 2) Padding(padding: const EdgeInsets.only(top: 6),
+                  child: Text(t('কমপক্ষে ২টি বিকল্প দিন', 'Add at least two options'),
+                    style: TextStyle(color: scheme.error))),
+              ],
+              if (type == 'number') ...[
+                const SizedBox(height: 12),
+                TextField(controller: unit, maxLength: 20,
+                  decoration: InputDecoration(labelText: t('একক (কেজি, °ফা, দিন)', 'Unit (kg, °F, days)'),
+                    counterText: '', border: const OutlineInputBorder())),
+              ],
+              const SizedBox(height: 6),
+              CheckboxListTile(contentPadding: EdgeInsets.zero, controlAffinity: ListTileControlAffinity.leading,
+                value: keep, onChanged: (v) => setState(() => keep = v == true),
+                title: Text(t('পরে ব্যবহারের জন্য সংরক্ষণ', 'Save for later use'), style: TelemedTheme.of(context).textTheme.bodyMedium),
+                subtitle: Text(widget.groupCode == null
+                  ? t('প্রজাতি জানা না থাকলে সংরক্ষণ সব প্রজাতিতে দেখাবে', 'Without a species, it is offered for every species')
+                  : t('পরের বার ${widget.groupLabel ?? ''} দেখালে এটি পাবেন', 'It will be offered next time for ${widget.groupLabel ?? ''}'),
+                  style: TelemedTheme.of(context).textTheme.labelSmall)),
+              if (error != null) Padding(padding: const EdgeInsets.only(top: 6),
+                child: Text(error!, style: TextStyle(color: scheme.error))),
+            ]),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: busy ? null : () => Navigator.pop(context),
+            child: Text(t('বাতিল', 'Cancel'))),
+          FilledButton(onPressed: valid && !busy ? confirm : null,
+            child: busy
+              ? const SizedBox(height: 16, width: 16, child: CircularProgressIndicator(strokeWidth: 2))
+              : Text(t('যোগ করুন', 'Add'))),
+        ],
+      );
+    }),
   );
 }
 
@@ -1433,15 +1620,13 @@ class _TelemedQuestionnaireAnswerPageState
             const SizedBox(height: 18),
           ],
         ]))),
-      SafeArea(minimum: const EdgeInsets.all(TelemedTokens.spaceLG), child: Row(children: [
-        if (step > 0) ...[
-          Expanded(child: OutlinedButton(onPressed: () => setState(() => step--), child: Text(t('আগের', 'Back')))),
-          const SizedBox(width: 8),
-        ],
-        Expanded(flex: 2, child: FilledButton(onPressed: !currentAnswered && q['required'] != false ? null :
-          () => setState(() { if (step < questions.length - 1) step++; else reviewing = true; }),
-          child: Text(step < questions.length - 1 ? t('পরের', 'Next') : t('পর্যালোচনা', 'Review')))),
-      ])),
+      CareBottomBar(actions: [
+        if (step > 0) CareAction(label: t('আগের', 'Back'), onPressed: () => setState(() => step--)),
+        CareAction(label: step < questions.length - 1 ? t('পরের', 'Next') : t('পর্যালোচনা', 'Review'),
+          onPressed: !currentAnswered && q['required'] != false ? null :
+            () => setState(() { if (step < questions.length - 1) step++; else reviewing = true; }),
+          primary: true),
+      ]),
     ]);
   }
 

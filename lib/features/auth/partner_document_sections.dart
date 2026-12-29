@@ -201,6 +201,12 @@ class PartnerDocumentSections extends StatelessWidget {
                     title: label(d),
                     state: requested != null ? 'REJECTED' : d['state'],
                     note: requested?['reviewNote']?.toString(),
+                    hint: d['hintBn'] as String?,
+                    camera: const [
+                      'NID_FRONT',
+                      'NID_BACK',
+                      'SELFIE',
+                    ].contains(d['type']),
                     english: english,
                     icon: d['type'] == 'SELFIE'
                         ? Icons.face_outlined
